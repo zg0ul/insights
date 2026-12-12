@@ -351,4 +351,20 @@ describe.skipIf(!url)("with a database", () => {
     const left = await sql`select month::text from salts`;
     expect(left).toHaveLength(1);
   });
+
+  it("matches a site by hostname, whatever the port", async () => {
+    queued.length = 0;
+    const dropped = metrics.get("dropped_host");
+    await send(
+      { ...pageview("c2", "/"), u: "https://example.com:8443/" },
+      { origin: "https://example.com:8443" },
+    );
+    await send(
+      { ...pageview("c3", "/"), u: "https://evil.com:8443/" },
+      { origin: "https://evil.com:8443" },
+    );
+    expect(queued.map((row) => row.path)).toEqual(["/"]);
+    expect(metrics.get("dropped_host")).toBe(dropped + 1);
+    queued.length = 0;
+  });
 });

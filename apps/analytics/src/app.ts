@@ -88,10 +88,11 @@ export function createApp(deps: AppDeps) {
         return done();
       }
       // The page must be on the site, and so must the page that sent it when
-      // the browser says (it always does for POST).
+      // the browser says (it always does for POST). Hostnames only: a port
+      // (local development, a staging port) doesn't make it another site.
       const origin = c.req.header("origin");
       if (
-        !hostAllowed(site.hosts, payload.url.host) ||
+        !hostAllowed(site.hosts, payload.url.hostname) ||
         (origin && !originAllowed(site.hosts, origin))
       ) {
         metrics.inc("dropped_host");
@@ -180,7 +181,7 @@ export function createApp(deps: AppDeps) {
 
 function originAllowed(hosts: readonly string[], origin: string): boolean {
   try {
-    return hostAllowed(hosts, new URL(origin).host);
+    return hostAllowed(hosts, new URL(origin).hostname);
   } catch {
     return false;
   }
