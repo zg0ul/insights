@@ -1,0 +1,354 @@
+// Runs against a real Postgres: TEST_DATABASE_URL=postgres://... pnpm test
+// The database is wiped first, so never point it at real data.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.ts";
+import { createDb, migrate } from "../src/db/client.ts";
+import { events, sites } from "../src/db/schema.ts";
+import type { EventRow } from "../src/db/schema.ts";
+import { createRateLimiter } from "../src/ingest/rate-limit.ts";
+import {
+  ensurePartition,
+  partitionName,
+  rollUp,
+  runJobs,
+} from "../src/jobs.ts";
+import { Metrics } from "../src/metrics.ts";
+import { createSaltStore } from "../src/salts.ts";
+import { createSiteRegistry } from "../src/sites.ts";
+import type { Report, Summary } from "../src/stats/queries.ts";
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url) console.warn("TEST_DATABASE_URL is not set: skipping database tests");
+
+const TOKEN = "t".repeat(40);
+const CHROME =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const META =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 (compatible; meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))";
+
+const today = new Date(
+  Date.UTC(
+    new Date().getUTCFullYear(),
+    new Date().getUTCMonth(),
+    new Date().getUTCDate(),
+  ),
+);
+const at = (minutes: number) =>
+  new Date(today.getTime() + 60 * 60_000 + minutes * 60_000);
+
+describe.skipIf(!url)("with a database", () => {
+  const { sql, db } = createDb(url ?? "", { max: 3 });
+  const queued: EventRow[] = [];
+  const metrics = new Metrics();
+  let clock = at(0);
+  const siteRegistry = createSiteRegistry(db, 0);
+  const app = createApp({
+    sites: siteRegistry,
+    salts: createSaltStore(db),
+    push: (row) => queued.push(row),
+    metrics,
+    rateLimiter: createRateLimiter({ perMinute: 600, burst: 100 }),
+    country: () => undefined,
+    trustCloudflare: true,
+    trackerScript: "/* tracker */",
+    socketAddress: () => "10.0.0.2",
+    ready: async () => true,
+    stats: { sql, sites: siteRegistry },
+    statsToken: TOKEN,
+    now: () => clock,
+  });
+
+  const save = async () => {
+    if (queued.length) await db.insert(events).values(queued.splice(0));
+  };
+
+  const send = (
+    body: Record<string, unknown>,
+    options: {
+      ip?: string;
+      ua?: string;
+      origin?: string;
+      minutes?: number;
+    } = {},
+  ) => {
+    clock = at(options.minutes ?? 0);
+    const headers: Record<string, string> = {
+      "user-agent": options.ua ?? CHROME,
+      "x-forwarded-for": options.ip ?? "203.0.113.1",
+      "content-type": "text/plain",
+    };
+    if (options.origin) headers.origin = options.origin;
+    return app.request("/_i/e", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers,
+    });
+  };
+
+  const pageview = (
+    pv: string,
+    path: string,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    s: "example.com",
+    t: "pageview",
+    u: `https://example.com${path}`,
+    pv: pv.padEnd(24, "0"),
+    w: 1440,
+    ...extra,
+  });
+  const engagement = (pv: string, ms: number) => ({
+    s: "example.com",
+    t: "engagement",
+    u: "https://example.com/",
+    pv: pv.padEnd(24, "0"),
+    e: ms,
+  });
+
+  beforeAll(async () => {
+    await sql.unsafe("drop schema public cascade; create schema public;");
+    expect(await migrate(sql)).toEqual(["0001_init.sql"]);
+    expect(await migrate(sql)).toEqual([]);
+    await runJobs(sql, { now: at(0), retentionMonths: 3 });
+    await db.insert(sites).values({
+      id: "example.com",
+      name: "Example",
+      hosts: ["example.com", "www.example.com"],
+    });
+  });
+
+  afterAll(async () => {
+    await sql.end();
+  });
+
+  it("records real visits and drops the rest", async () => {
+    // Visitor A: from Google, reads two pages (45 s), clicks out to GitHub.
+    expect(
+      (await send(pageview("a1", "/", { r: "https://www.google.com/" })))
+        .status,
+    ).toBe(204);
+    await send(engagement("a1", 5_000), { minutes: 1 });
+    await send(pageview("a2", "/projects"), { minutes: 1 });
+    await send(engagement("a2", 40_000), { minutes: 2 });
+    await send(
+      {
+        s: "example.com",
+        t: "event",
+        u: "https://example.com/projects",
+        pv: "a2".padEnd(24, "0"),
+        n: "outbound",
+        p: { host: "github.com" },
+      },
+      { minutes: 2 },
+    );
+    // Visitor B: phone, from an X campaign link, leaves after 3 s: a bounce.
+    await send(pageview("b1", "/?utm_source=x&token=secret", { w: 390 }), {
+      ip: "203.0.113.2",
+      ua: IPHONE,
+      minutes: 3,
+    });
+    await send(engagement("b1", 3_000), {
+      ip: "203.0.113.2",
+      ua: IPHONE,
+      minutes: 3,
+    });
+    // Visitor A again two hours later: a second visit, one page, 15 s.
+    await send(pageview("a3", "/about"), { minutes: 120 });
+    await send(engagement("a3", 15_000), { minutes: 121 });
+
+    // Dropped: crawler, page on another site, other site's page posting here,
+    // unknown site. Rejected: malformed.
+    await send(pageview("c1", "/"), { ua: META, ip: "203.0.113.3" });
+    await send({ ...pageview("d1", "/"), u: "https://evil.com/" });
+    await send(pageview("e1", "/"), { origin: "https://evil.com" });
+    await send({ ...pageview("f1", "/"), s: "unknown.com" });
+    expect((await send({ s: "example.com", t: "pageview" })).status).toBe(400);
+
+    expect(metrics.get("dropped_bot")).toBe(1);
+    expect(metrics.get("dropped_host")).toBe(2);
+    expect(metrics.get("dropped_unknown_site")).toBe(1);
+    expect(metrics.get("dropped_invalid")).toBe(1);
+    expect(queued).toHaveLength(9);
+    await save();
+
+    const rows = await sql<
+      { path: string; utm_source: string | null; device: string | null }[]
+    >`
+      select path, utm_source, device from events where type = 1 order by ts`;
+    expect(rows.map((r) => r.path)).toEqual(["/", "/projects", "/", "/about"]);
+    expect(rows[2]).toMatchObject({ utm_source: "x", device: "mobile" });
+    const [stored] =
+      await sql`select count(*)::int as n from events where path like '%secret%'`;
+    expect(stored?.n).toBe(0);
+  });
+
+  it("reports visits, bounces and time on screen", async () => {
+    const get = (path: string) =>
+      app.request(path, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect((await app.request("/api/v1/sites")).status).toBe(401);
+
+    const from = today.toISOString();
+    const to = new Date(today.getTime() + 86_400_000).toISOString();
+    const res = await get(
+      `/api/v1/stats?site=example.com&from=${from}&to=${to}&tz=UTC`,
+    );
+    expect(res.status).toBe(200);
+    const r = (await res.json()) as Report & {
+      previous: Summary;
+      bucket: string;
+    };
+
+    expect(r.summary).toEqual({
+      pageviews: 4,
+      visitors: 2,
+      visits: 3,
+      bounces: 1,
+      bounceRate: 1 / 3,
+      pagesPerVisit: 4 / 3,
+      medianVisitMs: 15_000, // visits of 45 s, 3 s and 15 s
+    });
+    expect(r.previous).toMatchObject({
+      pageviews: 0,
+      visits: 0,
+      bounceRate: null,
+    });
+    expect(r.bucket).toBe("hour");
+    expect(r.series).toHaveLength(24);
+    expect(r.series.reduce((n, b) => n + b.pageviews, 0)).toBe(4);
+    expect(r.pages[0]).toEqual({
+      path: "/",
+      pageviews: 2,
+      visitors: 2,
+      medianMs: 4_000,
+    });
+    expect(r.entries).toEqual([
+      { path: "/", visits: 2, bounces: 1 },
+      { path: "/about", visits: 1, bounces: 0 },
+    ]);
+    expect(r.sources).toEqual([
+      { name: "(direct)", visits: 1 },
+      { name: "google.com", visits: 1 },
+      { name: "x", visits: 1 },
+    ]);
+    expect(r.devices).toEqual([
+      { name: "desktop", visitors: 1 },
+      { name: "mobile", visitors: 1 },
+    ]);
+    expect(r.events).toEqual([{ name: "outbound", count: 1, visitors: 1 }]);
+    expect(r.eventProps).toEqual([
+      { name: "outbound", key: "host", value: "github.com", count: 1 },
+    ]);
+
+    expect(
+      (
+        await get(
+          `/api/v1/stats?site=example.com&from=${from}&to=${to}&tz=Mars/Base`,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (await get(`/api/v1/stats?site=nope&from=${from}&to=${to}`)).status,
+    ).toBe(404);
+  });
+
+  it("buckets by the requested time zone", async () => {
+    const from = new Date(today.getTime() - 3 * 86_400_000).toISOString();
+    const to = new Date(today.getTime() + 4 * 86_400_000).toISOString();
+    const res = await app.request(
+      `/api/v1/stats?site=example.com&from=${from}&to=${to}&tz=Asia/Amman`,
+      {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      },
+    );
+    const r = (await res.json()) as Report & { bucket: string };
+    expect(r.bucket).toBe("day");
+    // Amman is UTC+3: 7 UTC days start at 03:00 local, so they touch 8 local days.
+    expect(r.series).toHaveLength(8);
+    expect(r.series.reduce((n, b) => n + b.pageviews, 0)).toBe(4);
+  });
+
+  it("rolls up daily totals the same way every time", async () => {
+    await rollUp(sql, today, new Date(today.getTime() + 86_400_000));
+    await rollUp(sql, today, new Date(today.getTime() + 86_400_000));
+    const days =
+      await sql`select pageviews, visitors, visits, bounces from daily_totals where site_id = 'example.com'`;
+    expect(days).toEqual([
+      { pageviews: 4, visitors: 2, visits: 3, bounces: 1 },
+    ]);
+    const months =
+      await sql`select visitors from monthly_visitors where site_id = 'example.com'`;
+    expect(months).toEqual([{ visitors: 2 }]);
+  });
+
+  it("moves early rows out of the catch-all partition", async () => {
+    const thisMonth = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1),
+    );
+    const later = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 4, 1),
+    );
+    await db.insert(events).values({
+      ts: new Date(later.getTime() + 3_600_000),
+      siteId: "example.com",
+      type: 1,
+      visitor: 9n,
+      pageviewId: "z",
+      path: "/later",
+    });
+    const [before] = await sql`select count(*)::int as n from events_default`;
+    expect(before?.n).toBe(1);
+    expect(await ensurePartition(sql, later)).toBe(true);
+    expect(await ensurePartition(sql, later)).toBe(false);
+    const [after] = await sql`select count(*)::int as n from events_default`;
+    expect(after?.n).toBe(0);
+    const [moved] = await sql.unsafe(
+      `select count(*)::int as n from ${partitionName(later)}`,
+    );
+    expect(moved?.n).toBe(1);
+    await sql.unsafe(`drop table ${partitionName(later)}`);
+    expect(thisMonth < later).toBe(true);
+  });
+
+  it("drops months past retention after a final roll-up", async () => {
+    const old = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 5, 10, 12),
+    );
+    const oldMonth = new Date(
+      Date.UTC(old.getUTCFullYear(), old.getUTCMonth(), 1),
+    );
+    await ensurePartition(sql, oldMonth);
+    await db.insert(events).values({
+      ts: old,
+      siteId: "example.com",
+      type: 1,
+      visitor: 7n,
+      pageviewId: "old",
+      path: "/",
+    });
+
+    const result = await runJobs(sql, { now: at(0), retentionMonths: 3 });
+    expect(result.ran).toBe(true);
+    expect(result.droppedPartitions).toEqual([partitionName(oldMonth)]);
+    const [kept] =
+      await sql`select pageviews, visits from daily_totals where day = ${old.toISOString().slice(0, 10)}::date`;
+    expect(kept).toEqual({ pageviews: 1, visits: 1 });
+    const [raw] =
+      await sql`select count(*)::int as n from events where ts = ${old.toISOString()}`;
+    expect(raw?.n).toBe(0);
+  });
+
+  it("forgets last month's visitor secret", async () => {
+    const salts = createSaltStore(db);
+    const lastMonth = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 15),
+    );
+    const old = await salts.get(lastMonth);
+    const current = await salts.get(today);
+    expect(old).not.toBe(current);
+    expect(await salts.forgetOld(today)).toBe(1);
+    const left = await sql`select month::text from salts`;
+    expect(left).toHaveLength(1);
+  });
+});

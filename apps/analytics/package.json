@@ -1,0 +1,28 @@
+{
+  "name": "@insights/analytics",
+  "private": true,
+  "type": "module",
+  "files": [
+    "src",
+    "migrations"
+  ],
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/index.ts",
+    "start": "node src/index.ts",
+    "site": "node --env-file-if-exists=.env src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@insights/tracker": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23",
+    "isbot": "5.2.5",
+    "mmdb-lib": "3.0.5",
+    "postgres": "3.4.9"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}
