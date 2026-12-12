@@ -1,6 +1,6 @@
 import type { Sql } from "../db/client.ts";
 
-// Definitions used everywhere (also in docs/metrics.md):
+// Definitions used everywhere (also in the README):
 //   pageview   a page opened, including client-side navigations
 //   visitor    a visitor code (same IP + browser, same site, same UTC month)
 //   visit      a visitor's pageviews with no gap over 30 minutes
