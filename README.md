@@ -43,6 +43,7 @@ What is stored for each event:
 | Visitor        | A code made from `sha256(monthly secret, site, IP, user agent)`. The same person on the same site in the same UTC month gets the same code. The secret is deleted when the month ends, after which nobody can link a code back to an IP. |
 | Visit          | One visitor's pageviews with no gap longer than 30 minutes                                                                                                                                                                               |
 | Bounce         | A visit with one pageview and under 10 seconds on screen                                                                                                                                                                                 |
+| Source         | Where a visit came from: its campaign tag (`utm_source`, `ref`) if it has one, otherwise the referring site. Well-known places are grouped under one name, so `utm_source=linkedin`, `linkedin.com` and `lnkd.in` all count as LinkedIn. |
 | Time on screen | Time the tab was visible and in use. It stops counting after 2 minutes with no input. Reported as a median, because one forgotten tab skews an average.                                                                                  |
 
 Known limits:

@@ -13,6 +13,7 @@ import { parsePayload } from "../src/ingest/payload.ts";
 import { createRateLimiter } from "../src/ingest/rate-limit.ts";
 import { Metrics } from "../src/metrics.ts";
 import { monthKey, visitorCode } from "../src/salts.ts";
+import { groupSources, sourceName } from "../src/stats/sources.ts";
 import { createWriter } from "../src/writer.ts";
 import type { EventRow } from "../src/db/schema.ts";
 
@@ -131,6 +132,39 @@ describe("enrich", () => {
       "iOS",
     ]);
     expect(browser(`${CHROME_MAC} Edg/145.0.0.0`)).toBe("Edge");
+  });
+});
+
+describe("sources", () => {
+  it("names campaign tags and referrers the same way", () => {
+    for (const raw of [
+      "linkedin",
+      "LinkedIn",
+      "linkedin.com",
+      "www.linkedin.com",
+      "lnkd.in",
+    ])
+      expect(sourceName(raw)).toBe("LinkedIn");
+    expect(sourceName("t.co")).toBe("X");
+    expect(sourceName("google.co.uk")).toBe("Google");
+    expect(sourceName("news.ycombinator.com")).toBe("Hacker News");
+    expect(sourceName("Newsletter")).toBe("newsletter");
+    expect(sourceName("evilgoogle.com")).toBe("evilgoogle.com");
+  });
+
+  it("adds up sources that share a name", () => {
+    expect(
+      groupSources([
+        { name: "(direct)", visits: 4 },
+        { name: "linkedin.com", visits: 3 },
+        { name: "github.com", visits: 3 },
+        { name: "linkedin", visits: 2 },
+      ]),
+    ).toEqual([
+      { name: "LinkedIn", visits: 5 },
+      { name: "(direct)", visits: 4 },
+      { name: "GitHub", visits: 3 },
+    ]);
   });
 });
 

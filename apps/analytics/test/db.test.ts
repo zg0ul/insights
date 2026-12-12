@@ -229,8 +229,8 @@ describe.skipIf(!url)("with a database", () => {
     ]);
     expect(r.sources).toEqual([
       { name: "(direct)", visits: 1 },
-      { name: "google.com", visits: 1 },
-      { name: "x", visits: 1 },
+      { name: "Google", visits: 1 },
+      { name: "X", visits: 1 },
     ]);
     expect(r.devices).toEqual([
       { name: "desktop", visitors: 1 },

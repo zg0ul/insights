@@ -1,4 +1,5 @@
 import type { Sql } from "../db/client.ts";
+import { groupSources } from "./sources.ts";
 
 // Definitions used everywhere (also in the README):
 //   pageview   a page opened, including client-side navigations
@@ -187,7 +188,7 @@ export async function report(
       'sources', (
         select coalesce(json_agg(x), '[]') from (
           select coalesce(source, '(direct)') as name, count(*) as visits
-          from visits group by 1 order by 2 desc, 1 limit 50
+          from visits group by 1 order by 2 desc, 1 limit 500
         ) x
       ),
       'countries', ${breakdown("country")},
@@ -209,7 +210,12 @@ export async function report(
       )
     ) as r`;
   if (!row) throw new Error("report query returned nothing");
-  return { ...row.r, summary: finish(row.r.summary) };
+  return {
+    ...row.r,
+    summary: finish(row.r.summary),
+    // Grouped here, after SQL, so "linkedin" and "linkedin.com" add up.
+    sources: groupSources(row.r.sources).slice(0, 50),
+  };
 }
 
 export async function history(sql: Sql, site: string) {
