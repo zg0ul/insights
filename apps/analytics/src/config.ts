@@ -26,7 +26,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     statsToken,
     trustCloudflare: env.TRUST_CLOUDFLARE !== "false",
     geoDbPath: env.GEO_DB_PATH === "" ? undefined : env.GEO_DB_PATH,
-    retentionMonths: Math.max(1, int(env.RETENTION_MONTHS, 3)),
+    retentionMonths: Math.max(1, int(env.RETENTION_MONTHS, 24)),
   };
 }
 

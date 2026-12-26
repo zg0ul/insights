@@ -405,4 +405,57 @@ describe.skipIf(!url)("with a database", () => {
       pathMasks: ["/join/*"],
     });
   });
+
+  it("says since when it has data, and whether the comparison is complete", async () => {
+    const day = 86_400_000;
+    const older = new Date(at(0).getTime() - 10 * day);
+    await saveSite(db, {
+      id: "young.example",
+      name: "Young",
+      hosts: ["young.example"],
+    });
+    await saveSite(db, {
+      id: "empty.example",
+      name: "Empty",
+      hosts: ["empty.example"],
+    });
+    await db.insert(events).values(
+      [older, at(0)].map((ts, i) => ({
+        ts,
+        siteId: "young.example",
+        type: 1,
+        visitor: 20n,
+        pageviewId: `y${i}`,
+        path: "/",
+      })),
+    );
+
+    const last = async (site: string, days: number) => {
+      const to = new Date(today.getTime() + day);
+      const from = new Date(to.getTime() - days * day);
+      const res = await app.request(
+        `/api/v1/stats?site=${site}&from=${from.toISOString()}&to=${to.toISOString()}`,
+        { headers: { authorization: `Bearer ${TOKEN}` } },
+      );
+      const { since, previousComplete } = (await res.json()) as {
+        since: string | null;
+        previousComplete: boolean;
+      };
+      return { since, previousComplete };
+    };
+    const since = older.toISOString();
+    // The 7 days before the last 7 start before the first pageview.
+    expect(await last("young.example", 7)).toEqual({
+      since,
+      previousComplete: false,
+    });
+    expect(await last("young.example", 2)).toEqual({
+      since,
+      previousComplete: true,
+    });
+    expect(await last("empty.example", 7)).toEqual({
+      since: null,
+      previousComplete: false,
+    });
+  });
 });

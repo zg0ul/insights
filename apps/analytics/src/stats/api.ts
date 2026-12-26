@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Sql } from "../db/client.ts";
 import type { SiteRegistry } from "../sites.ts";
-import { history, report, summary } from "./queries.ts";
+import { firstSeen, history, report, summary } from "./queries.ts";
 
 export interface StatsApi {
   sql: Sql;
@@ -44,13 +44,28 @@ export function statsRoutes({ sql, sites }: StatsApi) {
 
     const length = to.getTime() - from.getTime();
     const bucket = length <= 2 * 86_400_000 ? "hour" : "day";
-    const [current, previous] = await Promise.all([
+    const before = new Date(from.getTime() - length);
+    const [current, previous, since] = await Promise.all([
       report(sql, { site, from, to, tz, bucket }),
-      summary(sql, { site, from: new Date(from.getTime() - length), to: from }),
+      summary(sql, { site, from: before, to: from }),
+      firstSeen(sql, site),
     ]);
-    return c.json({ site, from, to, tz, bucket, ...current, previous }, 200, {
-      "cache-control": "no-store",
-    });
+    const previousComplete = since !== null && new Date(since) <= before;
+    return c.json(
+      {
+        site,
+        from,
+        to,
+        tz,
+        bucket,
+        ...current,
+        previous,
+        since,
+        previousComplete,
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
   });
 
   // Daily totals kept after raw events are dropped.

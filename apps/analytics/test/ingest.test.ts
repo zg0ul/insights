@@ -1,5 +1,6 @@
 import { isbot } from "isbot";
 import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.ts";
 import { clientInfo, isCloudflare } from "../src/ingest/client-ip.ts";
 import {
   browser,
@@ -22,6 +23,16 @@ const CHROME_MAC =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
 const SAFARI_IPHONE =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+describe("config", () => {
+  it("keeps 24 months of raw events unless told otherwise", () => {
+    const env = { DATABASE_URL: "postgres://x" };
+    expect(loadConfig(env).retentionMonths).toBe(24);
+    expect(loadConfig({ ...env, RETENTION_MONTHS: "6" }).retentionMonths).toBe(
+      6,
+    );
+  });
+});
 
 describe("payload", () => {
   const base = {
