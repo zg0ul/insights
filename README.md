@@ -126,6 +126,21 @@ To call it before the script has loaded:
 | `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete` in one call                                                                                                                                                                                                                                                  |
 | `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                    |
 
+## Deleting an app player's data
+
+Apps report to PostHog, and deleting there needs a private key that can't be inside an app. So an app sends `POST /_i/app/v1/delete` with `{ "device": "<its random 32-character code>" }`.
+
+| Answer | Meaning                                                             |
+| ------ | ------------------------------------------------------------------- |
+| `200`  | The request is saved, and the app can stop asking                   |
+| `400`  | Not a full device code                                              |
+| `429`  | Too many requests from this address                                 |
+| `503`  | Not saved, or deletion is not set up here. The app asks again later |
+
+The hourly job then deletes the person and their events at PostHog, and tries again until PostHog accepts. It waits 15 minutes first, because PostHog only deletes events it has already processed. After that the code is forgotten and only its hash is kept.
+
+Set it up with `POSTHOG_PROJECT_ID` and `POSTHOG_DELETE_KEY`, a personal API key that has only the `person:write` scope on that one project.
+
 ## Running it
 
 The service ships as one Docker image. Build it from the repo root:

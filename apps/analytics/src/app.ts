@@ -5,6 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { isbot } from "isbot";
 import { EventType } from "./db/schema.ts";
 import type { EventRow } from "./db/schema.ts";
+import { isDeviceCode } from "./deletions.ts";
 import { clientInfo } from "./ingest/client-ip.ts";
 import {
   browser,
@@ -39,6 +40,8 @@ export interface AppDeps {
   ready: () => Promise<boolean>;
   stats: StatsApi | undefined;
   statsToken: string | undefined;
+  /** Saves an app player's deletion request. Undefined when nothing could carry it out. */
+  requestDeletion: ((code: string) => Promise<void>) | undefined;
   now?: () => Date;
 }
 
@@ -146,6 +149,37 @@ export function createApp(deps: AppDeps) {
 
       deps.push(row);
       return done();
+    },
+  );
+
+  // Public, for apps: a player deletes what they shared. 200 means the request
+  // is saved, so the app may stop asking.
+  app.post(
+    "/_i/app/v1/delete",
+    bodyLimit({ maxSize: 1024, onError: (c) => c.body(null, 413) }),
+    async (c) => {
+      const client = clientInfo(
+        c.req.raw.headers,
+        deps.socketAddress(c),
+        deps.trustCloudflare,
+      );
+      if (!deps.rateLimiter.allow(client.ip)) return c.body(null, 429);
+      let device: unknown;
+      try {
+        device = (await c.req.json<{ device?: unknown } | null>())?.device;
+      } catch {
+        device = undefined;
+      }
+      if (!isDeviceCode(device)) return c.body(null, 400);
+      if (!deps.requestDeletion) return c.body(null, 503);
+      try {
+        await deps.requestDeletion(device);
+      } catch {
+        // The error would name the code, so it is not logged.
+        metrics.inc("deletion_not_saved");
+        return c.body(null, 503);
+      }
+      return c.body(null, 200);
     },
   );
 

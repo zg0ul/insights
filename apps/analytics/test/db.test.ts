@@ -1,9 +1,10 @@
 // Runs against a real Postgres: TEST_DATABASE_URL=postgres://... pnpm test
 // The database is wiped first, so never point it at real data.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.ts";
 import { createDb, migrate } from "../src/db/client.ts";
 import { events, sites } from "../src/db/schema.ts";
+import { requestDeletion, sendDeletions } from "../src/deletions.ts";
 import type { EventRow } from "../src/db/schema.ts";
 import { createRateLimiter } from "../src/ingest/rate-limit.ts";
 import {
@@ -57,6 +58,7 @@ describe.skipIf(!url)("with a database", () => {
     ready: async () => true,
     stats: { sql, sites: siteRegistry },
     statsToken: TOKEN,
+    requestDeletion: (code) => requestDeletion(sql, code),
     now: () => clock,
   });
 
@@ -112,6 +114,7 @@ describe.skipIf(!url)("with a database", () => {
     expect(await migrate(sql)).toEqual([
       "0001_init.sql",
       "0002_path_masks.sql",
+      "0003_deleted_devices.sql",
     ]);
     expect(await migrate(sql)).toEqual([]);
     await runJobs(sql, { now: at(0), retentionMonths: 3 });
@@ -529,5 +532,105 @@ describe.skipIf(!url)("with a database", () => {
       (await app.request("/api/v1/overview?from=2026-01-01&to=2026-01-08"))
         .status,
     ).toBe(401);
+  });
+
+  describe("deleting an app player", () => {
+    const code = "0123456789abcdef".repeat(2);
+    const posthog = { host: "https://ph.test", projectId: "7", key: "k" };
+    const later = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    const ask = async (body: unknown) =>
+      (
+        await app.request("/_i/app/v1/delete", {
+          method: "POST",
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        })
+      ).status;
+    const rows = () =>
+      sql<
+        { hash: string; code: string | null }[]
+      >`select hash, code from deleted_devices`;
+    /** A PostHog that answers `status` and `body`, and the calls it got. */
+    const fake = (status = 202, body: unknown = { deletion_errors: [] }) => {
+      const calls: { url: string; init: RequestInit }[] = [];
+      const request = async (url: unknown, init?: RequestInit) => {
+        calls.push({ url: String(url), init: init ?? {} });
+        return Response.json(body, { status });
+      };
+      return { calls, request: request as typeof fetch };
+    };
+
+    beforeEach(async () => {
+      await sql`delete from deleted_devices`.execute();
+    });
+
+    it("deletes at PostHog once events have settled, then keeps only a hash", async () => {
+      expect(await ask({ device: code })).toBe(200);
+      const ph = fake();
+      expect(await sendDeletions(sql, posthog, later(14), ph.request)).toBe(0);
+      expect(ph.calls).toEqual([]);
+
+      expect(await sendDeletions(sql, posthog, later(16), ph.request)).toBe(1);
+      expect(ph.calls[0]?.url).toBe(
+        "https://ph.test/api/projects/7/persons/bulk_delete/",
+      );
+      expect(ph.calls[0]?.init.headers).toMatchObject({
+        authorization: "Bearer k",
+      });
+      expect(JSON.parse(ph.calls[0]?.init.body as string)).toEqual({
+        distinct_ids: [code],
+        delete_events: true,
+      });
+      const [row] = await rows();
+      expect(row?.code).toBeNull();
+      expect(row?.hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(await sendDeletions(sql, posthog, later(20), ph.request)).toBe(0);
+    });
+
+    it.each([
+      ["PostHog is down", 500, {}],
+      ["the key is wrong", 401, {}],
+      ["a 202 lists a failure", 202, { deletion_errors: [{ step: "delete" }] }],
+    ])("tries again when %s", async (_, status, body) => {
+      await ask({ device: code });
+      await expect(
+        sendDeletions(sql, posthog, later(16), fake(status, body).request),
+      ).rejects.toThrow("PostHog");
+      expect((await rows())[0]?.code).toBe(code);
+      expect(await sendDeletions(sql, posthog, later(16), fake().request)).toBe(
+        1,
+      );
+    });
+
+    it("counts a missing log note as deleted", async () => {
+      await ask({ device: code });
+      const ph = fake(202, { deletion_errors: [{ step: "log_activity" }] });
+      expect(await sendDeletions(sql, posthog, later(16), ph.request)).toBe(1);
+    });
+
+    it("saves one request however often it is sent, and deletes again if asked again", async () => {
+      await ask({ device: code });
+      await ask({ device: code });
+      expect(await rows()).toHaveLength(1);
+      await sendDeletions(sql, posthog, later(16), fake().request);
+      expect(await ask({ device: code })).toBe(200);
+      expect(await sendDeletions(sql, posthog, later(16), fake().request)).toBe(
+        1,
+      );
+    });
+
+    it("refuses anything but a full device code", async () => {
+      for (const body of [
+        { device: code.slice(0, 8) },
+        { device: code.toUpperCase() },
+        { device: [code] },
+        {},
+        null,
+        "nonsense",
+      ]) {
+        expect(await ask(body)).toBe(400);
+      }
+      expect(await ask({ device: "a".repeat(2000) })).toBe(413);
+      expect(await rows()).toEqual([]);
+    });
   });
 });

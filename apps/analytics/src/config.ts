@@ -1,3 +1,5 @@
+import type { PostHogConfig } from "./deletions.ts";
+
 export interface Config {
   port: number;
   host: string;
@@ -10,6 +12,8 @@ export interface Config {
   geoDbPath: string | undefined;
   /** Whole months of raw events kept before they are rolled up and dropped. */
   retentionMonths: number;
+  /** Unset means apps cannot ask for deletions (503). */
+  posthog: PostHogConfig | undefined;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -27,6 +31,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustCloudflare: env.TRUST_CLOUDFLARE !== "false",
     geoDbPath: env.GEO_DB_PATH === "" ? undefined : env.GEO_DB_PATH,
     retentionMonths: Math.max(1, int(env.RETENTION_MONTHS, 24)),
+    posthog: posthog(env),
+  };
+}
+
+function posthog(env: NodeJS.ProcessEnv): PostHogConfig | undefined {
+  const { POSTHOG_PROJECT_ID: projectId, POSTHOG_DELETE_KEY: key } = env;
+  if (!projectId && !key) return undefined;
+  if (!projectId || !key) {
+    throw new Error("Set both POSTHOG_PROJECT_ID and POSTHOG_DELETE_KEY");
+  }
+  return {
+    host: env.POSTHOG_HOST ? env.POSTHOG_HOST : "https://eu.posthog.com",
+    projectId,
+    key,
   };
 }
 

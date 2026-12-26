@@ -5,6 +5,7 @@ import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { createDb, migrate } from "./db/client.ts";
 import { events } from "./db/schema.ts";
+import { requestDeletion, sendDeletions } from "./deletions.ts";
 import { loadCountryLookup } from "./ingest/geo.ts";
 import { createRateLimiter } from "./ingest/rate-limit.ts";
 import { runJobs } from "./jobs.ts";
@@ -60,6 +61,13 @@ const jobs = async () => {
   } catch (error) {
     log("jobs failed", String(error));
   }
+  if (!config.posthog) return;
+  try {
+    const deleted = await sendDeletions(sql, config.posthog, new Date());
+    if (deleted) log("deleted app players", deleted);
+  } catch (error) {
+    log("app deletions failed", String(error));
+  }
 };
 await jobs();
 
@@ -91,6 +99,9 @@ const app = createApp({
   },
   stats: { sql, sites: siteRegistry },
   statsToken: config.statsToken,
+  requestDeletion: config.posthog
+    ? (code) => requestDeletion(sql, code)
+    : undefined,
 });
 
 writer.start();

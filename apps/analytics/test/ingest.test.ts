@@ -34,6 +34,23 @@ describe("config", () => {
   });
 });
 
+describe("PostHog settings", () => {
+  const env = { DATABASE_URL: "postgres://x" };
+  it("are off when unset, and refused when half set", () => {
+    expect(
+      loadConfig({ ...env, POSTHOG_PROJECT_ID: "", POSTHOG_DELETE_KEY: "" })
+        .posthog,
+    ).toBeUndefined();
+    expect(() => loadConfig({ ...env, POSTHOG_PROJECT_ID: "7" })).toThrow(
+      "POSTHOG_DELETE_KEY",
+    );
+    expect(
+      loadConfig({ ...env, POSTHOG_PROJECT_ID: "7", POSTHOG_DELETE_KEY: "k" })
+        .posthog,
+    ).toEqual({ host: "https://eu.posthog.com", projectId: "7", key: "k" });
+  });
+});
+
 describe("payload", () => {
   const base = {
     s: "example.com",
