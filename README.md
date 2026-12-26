@@ -94,7 +94,7 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 ## Adding a site
 
 1. Register it: `pnpm --filter @insights/analytics site add example.com "Example" example.com www.example.com`
-   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks.
+   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks. A mask covers the page's path only: campaign tags, a referrer's host, and event names and properties are saved as sent, so keep private values out of those.
 
 2. Route `Host(example.com) && PathPrefix(/_i)` to the service in Traefik (Coolify: a label on the analytics container).
 3. Add the script to the site's pages:
