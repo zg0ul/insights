@@ -458,4 +458,76 @@ describe.skipIf(!url)("with a database", () => {
       previousComplete: false,
     });
   });
+
+  it("lists every site's totals in one call", async () => {
+    const get = (path: string) =>
+      app.request(`/api/v1${path}`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+    const from = today.toISOString();
+    const to = new Date(today.getTime() + 86_400_000).toISOString();
+    const range = `from=${from}&to=${to}`;
+
+    const res = await get(`/overview?${range}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      from: string;
+      to: string;
+      sites: { id: string }[];
+    };
+    expect(body).toMatchObject({ from, to });
+
+    const { sites: registered } = (await (await get("/sites")).json()) as {
+      sites: { id: string }[];
+    };
+    expect(body.sites.map((s) => s.id)).toEqual(registered.map((s) => s.id));
+
+    const stats = (await (
+      await get(`/stats?site=example.com&${range}`)
+    ).json()) as Report & Record<string, unknown>;
+    expect(stats.summary.pageviews).toBe(4);
+    expect(body.sites.find((s) => s.id === "example.com")).toEqual({
+      id: "example.com",
+      name: "Example",
+      since: stats.since,
+      summary: stats.summary,
+      previous: stats.previous,
+      previousComplete: stats.previousComplete,
+    });
+
+    const zeros = {
+      pageviews: 0,
+      visitors: 0,
+      visits: 0,
+      bounces: 0,
+      bounceRate: null,
+      pagesPerVisit: null,
+      medianVisitMs: null,
+    };
+    expect(body.sites.find((s) => s.id === "empty.example")).toEqual({
+      id: "empty.example",
+      name: "Empty",
+      since: null,
+      summary: zeros,
+      previous: zeros,
+      previousComplete: false,
+    });
+  });
+
+  it("refuses an overview without a token or with a bad range", async () => {
+    const status = async (from: string, to: string, token = TOKEN) =>
+      (
+        await app.request(`/api/v1/overview?from=${from}&to=${to}`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).status;
+    expect(await status("2026-01-01", "2026-01-08", "wrong")).toBe(401);
+    expect(await status("2026-01-08", "2026-01-01")).toBe(400);
+    expect(await status("nonsense", "2026-01-08")).toBe(400);
+    expect(await status("2025-01-01", "2026-03-01")).toBe(400);
+    expect(
+      (await app.request("/api/v1/overview?from=2026-01-01&to=2026-01-08"))
+        .status,
+    ).toBe(401);
+  });
 });
