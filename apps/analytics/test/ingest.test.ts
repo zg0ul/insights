@@ -13,6 +13,7 @@ import { parsePayload } from "../src/ingest/payload.ts";
 import { createRateLimiter } from "../src/ingest/rate-limit.ts";
 import { Metrics } from "../src/metrics.ts";
 import { monthKey, visitorCode } from "../src/salts.ts";
+import { parseMask } from "../src/sites.ts";
 import { groupSources, sourceName } from "../src/stats/sources.ts";
 import { createWriter } from "../src/writer.ts";
 import type { EventRow } from "../src/db/schema.ts";
@@ -91,6 +92,31 @@ describe("enrich", () => {
     expect(cleanPath(new URL("https://x.com/"))).toBe("/");
     expect(cleanPath(new URL("https://x.com/caf%C3%A9"))).toBe("/café");
   });
+
+  it.each([
+    ["/join/ABCD2345", "/join/*"],
+    ["/join/ABCD2345/", "/join/*"],
+    ["//join//ABCD2345", "/join/*"],
+    ["/join%2FABCD2345", "/join/*"],
+    ["/join%2fABCD2345", "/join/*"],
+    ["/%6Aoin/ABCD2345", "/join/*"],
+    ["/join/ABCD2345/more", "/join/*"],
+    ["/dev/join/ABCD2345", "/dev/join/*"],
+    ["/dashboard/sites/k57abc", "/dashboard/sites/*"],
+    ["/join", "/join"],
+    ["/joining/us", "/joining/us"],
+    ["/dashboard", "/dashboard"],
+  ])("stores %s as %s", (path, stored) => {
+    const masks = ["/join/*", "/dev/join/*", "/dashboard/sites/*"];
+    expect(cleanPath(new URL(`https://x.com${path}`), masks)).toBe(stored);
+  });
+
+  it.each(["join/*", "/join", "/join/*x", "", "/*"])(
+    "refuses the mask %j",
+    (mask) => {
+      expect(() => parseMask(mask)).toThrow("Not a mask");
+    },
+  );
 
   it("keeps outside referrers as a host and drops the site's own", () => {
     const hosts = ["example.com"];

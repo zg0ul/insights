@@ -2,15 +2,29 @@
 // Query strings and fragments are never stored: they can hold tokens or
 // personal data (PasteIt links, password resets).
 
-export function cleanPath(url: URL): string {
+/**
+ * The path to store. When it starts with one of the site's masks, the mask is
+ * stored instead of the path, so what `*` stands for is never saved.
+ */
+export function cleanPath(url: URL, masks: readonly string[] = []): string {
   let path = url.pathname;
   try {
     path = decodeURI(path);
   } catch {
     // keep it encoded
   }
+  // Servers treat //join/x and /join%2Fx like /join/x, so masks must too.
+  path = path.replace(/%2f/gi, "/").replace(/\/{2,}/g, "/");
   if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
-  return path.slice(0, 500) || "/";
+  const mask = masks.find((m) => startsWithMask(path, m));
+  return (mask ?? path).slice(0, 500) || "/";
+}
+
+function startsWithMask(path: string, mask: string): boolean {
+  const parts = path.split("/");
+  return mask
+    .split("/")
+    .every((m, i) => (m === "*" ? Boolean(parts[i]) : m === parts[i]));
 }
 
 export function stripWww(host: string): string {

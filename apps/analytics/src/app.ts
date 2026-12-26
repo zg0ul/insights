@@ -122,7 +122,7 @@ export function createApp(deps: AppDeps) {
         type: EventType[payload.type],
         visitor,
         pageviewId: payload.pageviewId,
-        path: cleanPath(payload.url),
+        path: cleanPath(payload.url, site.pathMasks),
       };
 
       if (payload.type === "pageview") {

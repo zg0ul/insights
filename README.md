@@ -33,7 +33,7 @@ Cookieless, privacy-first website analytics that I run for my own sites. Visitor
 
 What is stored for each event:
 
-- **Kept:** the path (never the query string or fragment), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
+- **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
 - **Not kept:** IP addresses, full user-agent strings, cookies, and anything stored in the browser.
 
 ## Definitions
@@ -94,6 +94,8 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 ## Adding a site
 
 1. Register it: `pnpm --filter @insights/analytics site add example.com "Example" example.com www.example.com`
+   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. Saving a site again without `--mask` keeps its masks.
+
 2. Route `Host(example.com) && PathPrefix(/_i)` to the service in Traefik (Coolify: a label on the analytics container).
 3. Add the script to the site's pages:
 

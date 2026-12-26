@@ -14,7 +14,7 @@ import {
 } from "../src/jobs.ts";
 import { Metrics } from "../src/metrics.ts";
 import { createSaltStore } from "../src/salts.ts";
-import { createSiteRegistry } from "../src/sites.ts";
+import { createSiteRegistry, saveSite } from "../src/sites.ts";
 import type { Report, Summary } from "../src/stats/queries.ts";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -109,7 +109,10 @@ describe.skipIf(!url)("with a database", () => {
 
   beforeAll(async () => {
     await sql.unsafe("drop schema public cascade; create schema public;");
-    expect(await migrate(sql)).toEqual(["0001_init.sql"]);
+    expect(await migrate(sql)).toEqual([
+      "0001_init.sql",
+      "0002_path_masks.sql",
+    ]);
     expect(await migrate(sql)).toEqual([]);
     await runJobs(sql, { now: at(0), retentionMonths: 3 });
     await db.insert(sites).values({
@@ -366,5 +369,40 @@ describe.skipIf(!url)("with a database", () => {
     expect(queued.map((row) => row.path)).toEqual(["/"]);
     expect(metrics.get("dropped_host")).toBe(dropped + 1);
     queued.length = 0;
+  });
+
+  it("never stores a masked address", async () => {
+    await saveSite(db, {
+      id: "masked.example",
+      name: "Masked",
+      hosts: ["masked.example"],
+      pathMasks: ["/join/*"],
+    });
+    const base = {
+      s: "masked.example",
+      u: "https://masked.example/join/ABCD2345",
+      pv: "ab".padEnd(24, "0"),
+    };
+    await send({ ...base, t: "pageview" });
+    await send({ ...base, t: "engagement", e: 5_000 });
+    await send({ ...base, t: "event", n: "outbound", p: { host: "x.com" } });
+    await save();
+
+    const rows = await sql<{ path: string }[]>`
+      select path from events where site_id = 'masked.example'`;
+    expect(rows.map((r) => r.path)).toEqual(["/join/*", "/join/*", "/join/*"]);
+    const [leaked] =
+      await sql`select count(*)::int as n from events e where e::text like '%ABCD2345%'`;
+    expect(leaked?.n).toBe(0);
+  });
+
+  it("keeps masks when a site is saved again without them", async () => {
+    const site = { id: "renamed.example", hosts: ["renamed.example"] };
+    await saveSite(db, { ...site, name: "Old", pathMasks: ["/join/*"] });
+    await saveSite(db, { ...site, name: "New" });
+    expect(await siteRegistry.get("renamed.example")).toMatchObject({
+      name: "New",
+      pathMasks: ["/join/*"],
+    });
   });
 });
