@@ -32,7 +32,11 @@ function startsWithMask(path: string, mask: string): boolean {
   const parts = path.split("/");
   return mask
     .split("/")
-    .every((m, i) => (m === "*" ? Boolean(parts[i]) : m === parts[i]));
+    .every((m, i) =>
+      m === "*"
+        ? Boolean(parts[i])
+        : m.toLowerCase() === parts[i]?.toLowerCase(),
+    );
 }
 
 export function stripWww(host: string): string {

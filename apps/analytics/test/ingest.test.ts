@@ -138,6 +138,8 @@ describe("enrich", () => {
     ["/dev/join/ABCD2345", "/dev/join/*"],
     ["/dashboard/sites/k57abc", "/dashboard/sites/*"],
     ["/join", "/join"],
+    ["/JOIN/ABCD2345", "/join/*"],
+    ["/%4aoin/ABCD2345", "/join/*"],
     ["/joining/us", "/joining/us"],
     ["/dashboard", "/dashboard"],
   ])("stores %s as %s", (path, stored) => {
