@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import type { Sql } from "./db/client.ts";
+import type { Sql, Tx } from "./db/client.ts";
 
-/** Where an app's players are, and a key that may delete them (`person:write` only). */
+/** Where an app's players are, and a key scoped to the operation. */
 export interface PostHogConfig {
   host: string;
   projectId: string;
@@ -20,13 +20,35 @@ const BATCH = 1000;
 export const isDeviceCode = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
-/** Remembers the request. Knowing the random code is the permission, so it is never logged. */
-export async function requestDeletion(sql: Sql, code: string): Promise<void> {
+// Both paths must serialize even before the first device row exists.
+export async function lockDevice(tx: Tx, code: string): Promise<string> {
   const hash = createHash("sha256").update(code).digest("hex");
-  // Asking again starts over: a phone that kept sending has new events.
-  await sql`
-    insert into deleted_devices (hash, code) values (${hash}, ${code})
-    on conflict (hash) do update set code = excluded.code, requested_at = now()`;
+  await tx`select pg_advisory_xact_lock(hashtextextended(${hash},0))`;
+  return hash;
+}
+
+/** The random code authorizes deletion. Never log it, even on a database error. */
+export async function requestDeletion(sql: Sql, code: string): Promise<void> {
+  await sql.begin(async (tx) => {
+    const hash = await lockDevice(tx, code);
+    // Start the wait again on a retry. The phone may have sent more events.
+    await tx`
+      insert into deleted_devices (hash, code) values (${hash}, ${code})
+      on conflict (hash) do update set code = excluded.code, requested_at = clock_timestamp()`;
+    await tx`delete from devices where app='suuuperxo' and device=${code}`;
+  });
+}
+
+export async function requestDeletionById(
+  sql: Sql,
+  id: string,
+): Promise<boolean> {
+  const [row] = await sql<
+    { device: string }[]
+  >`select device from devices where app='suuuperxo' and id=${id}`;
+  if (!row) return false;
+  await requestDeletion(sql, row.device);
+  return true;
 }
 
 /**

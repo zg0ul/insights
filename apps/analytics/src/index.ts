@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { serve } from "@hono/node-server";
 import { getConnInfo } from "@hono/node-server/conninfo";
+import { copyEvents } from "./app-data/copy.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { createDb, migrate } from "./db/client.ts";
@@ -65,8 +66,8 @@ const jobs = async () => {
   try {
     const deleted = await sendDeletions(sql, config.posthog, new Date());
     if (deleted) log("deleted app players", deleted);
-  } catch (error) {
-    log("app deletions failed", String(error));
+  } catch {
+    log("app deletions failed");
   }
 };
 await jobs();
@@ -99,13 +100,30 @@ const app = createApp({
   },
   stats: { sql, sites: siteRegistry },
   statsToken: config.statsToken,
+  statsWriteToken: config.statsWriteToken,
   requestDeletion: config.posthog
     ? (code) => requestDeletion(sql, code)
     : undefined,
 });
 
 writer.start();
+// Backfills may take minutes. Never delay the web server or overlap runs.
+let copying = false;
+async function copy() {
+  if (!config.copy || copying) return;
+  copying = true;
+  try {
+    await copyEvents(sql, config.copy, new Date());
+  } catch {
+    // Response and database errors may contain device codes or signed URLs.
+    log("app copy failed");
+  } finally {
+    copying = false;
+  }
+}
+void copy();
 const timers = [
+  setInterval(() => void copy(), 60 * 60_000),
   setInterval(() => void jobs(), 60 * 60_000),
   setInterval(() => {
     rateLimiter.sweep();

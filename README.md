@@ -3,11 +3,11 @@
 [![CI](https://github.com/zg0ul/insights/actions/workflows/ci.yml/badge.svg)](https://github.com/zg0ul/insights/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Cookieless, privacy-first website analytics that I run for my own sites. Visitors are counted without cookies, crawlers are filtered out, and every number has a written definition.
+Insights counts website visitors without cookies and reports suuuperXO activity by device. Both reports read from a private Postgres database. The [game copy](#suuuperxo) is optional.
 
 - **One service for every site.** A 1.3 KB script (gzipped) goes on each page and reports to `/_i` on the site's own domain, so there are no third-party requests. Adding a site takes one script tag.
 - **Honest numbers.** Visitors, visits, bounces and time on screen are defined below and covered by tests against a real Postgres.
-- **Cheap to run.** One Node process and one Postgres database. Raw events are kept for 24 months and daily totals forever.
+- **Cheap to run.** One Node process and one Postgres database. Raw website events are kept for 24 months and daily totals forever. Game history stays until deletion.
 
 ```
  portfolio · PasteIt · any new site
@@ -23,7 +23,7 @@ Cookieless, privacy-first website analytics that I run for my own sites. Visitor
  GET /api/v1/stats  →  Insights page (portfolio admin)
 ```
 
-## What it records
+## What the website script records
 
 | Kind       | When                                                                                               |
 | ---------- | -------------------------------------------------------------------------------------------------- |
@@ -36,7 +36,7 @@ What is stored for each event:
 - **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
 - **Not kept:** IP addresses, full user-agent strings, cookies, and anything stored in the browser.
 
-## Definitions
+## Website definitions
 
 | Number         | Meaning                                                                                                                                                                                                                                  |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -52,7 +52,7 @@ Known limits:
 - **IP changes:** a visitor whose IP changes mid-month counts again.
 - **Ranges across months:** codes change every month, so visitors in a range that spans two months are counted once per month.
 
-## Privacy
+## Website privacy
 
 The script sends nothing in these cases:
 
@@ -64,7 +64,7 @@ The service also drops crawlers using [isbot](https://github.com/omrilotan/isbot
 
 ## Built to fail quietly
 
-Analytics must never slow a site down. The service always answers `204` straight away.
+Analytics must never slow a site down. The website event endpoint answers `204` straight away.
 
 - **Batched saving:** events are saved in batches once a second.
 - **Database down:** events wait in a bounded queue, with retries and backoff, and new events are dropped once the queue is full.
@@ -123,8 +123,59 @@ To call it before the script has loaded:
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                                                                                                                                                               |
 | `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, countries, devices, browsers, OS, events and event properties. `since` is the oldest pageview kept, and `previousComplete` says whether the whole previous period has data, so a comparison is fair. |
-| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete` in one call                                                                                                                                                                                                                                                  |
+| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete`, plus an `apps` array with game summaries                                                                                                                                                                                                                    |
 | `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                    |
+
+## suuuperXO
+
+### Connecting the game
+
+The game sends events to PostHog. Insights uses the [file download API](https://posthog.com/docs/data-pipelines/file-download-exports) at startup and hourly. The dashboard only queries Insights. Before the first successful copy the app reports `connected: false`.
+
+Keep these credentials on the server. Website reports work without game settings.
+
+1. Set `POSTHOG_PROJECT_ID` and `POSTHOG_DELETE_KEY` together. Use a personal API key with only `person:write` on the game's project. `POSTHOG_HOST` defaults to `https://eu.posthog.com`.
+2. To enable copying, set `POSTHOG_EXPORT_KEY` to a separate personal API key with only `batch_export:read` and `batch_export:write` on the same project. Copying requires deletion support.
+3. Set `STATS_TOKEN` for reads. To allow player changes, also set `STATS_WRITE_TOKEN` to a different random token. Each must be at least 32 characters. Run `openssl rand -hex 32` separately for each.
+4. Until Android launches, Insights excludes new Android devices as testers. Set `ANDROID_PUBLIC_FROM` to the launch time in UTC when known. This affects newly recorded devices. Existing exclusions can be changed through the API.
+
+The first copy starts at 2026-12-26 00:00 UTC. Each export covers at most a week by receipt time, so a match uploaded after a week offline still arrives. The job reads all JSON Lines files and overlaps the previous interval by 15 minutes. It saves the next starting point only after a complete interval. An interrupted copy can leave some events visible. Retrying deduplicates by event ID per device, or by saved match ID for imports. `updatedAt` is the end of the last complete interval.
+
+### Game numbers
+
+Excluded devices remain searchable and are omitted from player and gameplay totals. The selected period uses event time. Installs, progress and player history span all time.
+
+| Number                 | Meaning                                                                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Players and installs   | One player per device code. Each distinct install code on that device counts once. Reinstalling can add an install without adding a player.                                                                |
+| Active and new         | Active means at least one event in the period apart from imports. New means first seen in the period, which can include existing players who updated.                                                      |
+| Played                 | One offline game per device and match ID with a first move in the period. Includes bots and two people sharing a device. Practice is excluded. Variants count those games and difficulty groups bot games. |
+| Finished, won and quit | A finish event counts as finished even if it arrives later. Only a win against a bot counts as won. An abandoned game without a finish counts as quit.                                                     |
+| In progress and closed | Without a finish or abandonment, a game stays in progress for 24 hours after its first move. Then it counts as closed until a later event corrects it.                                                     |
+| Earlier games          | All imported matches, dated by when they were played. They appear in the timeline and stay separate from regular match totals.                                                                             |
+| Online and puzzles     | Distinct online match IDs with activity in the period. Puzzle starts and solves count their respective events.                                                                                             |
+| Current and best       | Current is the latest progress snapshot. Best keeps each counter's maximum and the union of achievements and items. Level totals count devices that reached at least that level.                           |
+| Monthly events         | Copied events received this UTC month, including excluded devices. This estimate can fall below PostHog's billable count because it omits duplicates, deleted data and traffic outside the copy.           |
+
+### Game API
+
+All paths below start with `/api/v1/apps/suuuperxo`. Reads require `Authorization: Bearer $STATS_TOKEN`. Changes require `Authorization: Bearer $STATS_WRITE_TOKEN`. Use the player's dashboard UUID for `:id`. Lists and timelines return up to 50 rows per page.
+
+| Method and suffix                                        | Result                                                                                                                                                                              |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET ?from=&to=&tz=&q=&excluded=false&offset=0`          | Totals, trends and players. Optional `q` matches up to eight hexadecimal characters of the player code. `excluded=true` lists excluded players. These filters only affect the list. |
+| `GET /events?from=&to=&event=match_end&property=outcome` | Up to 100 most common values for a permitted event property.                                                                                                                        |
+| `GET /players/:id?offset=0`                              | Progress, installs, guest IDs, lifetime results and event timeline.                                                                                                                 |
+| `POST /players/:id/exclude`                              | Send `{"excluded":true}` to exclude or `{"excluded":false}` to restore. Returns 204.                                                                                                |
+| `DELETE /players/:id`                                    | Removes the local player and queues deletion at PostHog. Returns 204.                                                                                                               |
+
+Supply ISO timestamps for `from` (inclusive) and `to` (exclusive), at most 400 days apart. The optional time zone for daily trends defaults to UTC.
+
+### Game privacy and retention
+
+Only production `suuuperxo` events with schema 1 are copied. Insights stores random device and install codes, online guest IDs when present, game events and progress, app and OS versions, platform, model, locale and country. It selects game properties explicitly and discards the raw export. Reports show the first eight characters of the device and install codes. The full device code authorizes deletion and must stay out of logs.
+
+Game data has no automatic expiry. `RETENTION_MONTHS` applies only to websites. Review storage when `app_events` reaches ten million rows.
 
 ## Deleting an app player's data
 
@@ -137,9 +188,9 @@ Apps report to PostHog, and deleting there needs a private key that can't be ins
 | `429`  | Too many requests from this address                                 |
 | `503`  | Not saved, or deletion is not set up here. The app asks again later |
 
-The hourly job then deletes the person and their events at PostHog, and tries again until PostHog accepts. It waits 15 minutes first, because PostHog only deletes events it has already processed. After that the code is forgotten and only its hash is kept.
+The request removes the local device, installs, guest IDs and events in one transaction. The hourly job then deletes the person and their events at PostHog, and tries again until PostHog accepts. It waits 15 minutes first, because PostHog only deletes events it has already processed. After that the code is forgotten and only its hash is kept.
 
-Set it up with `POSTHOG_PROJECT_ID` and `POSTHOG_DELETE_KEY`, a personal API key that has only the `person:write` scope on that one project.
+A later event matching that hash is discarded and queues another deletion at PostHog. This also covers a phone still sending after an email request. PostHog processes accepted deletions asynchronously. Backups lose the data when they expire.
 
 ## Running it
 

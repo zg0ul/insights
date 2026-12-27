@@ -40,6 +40,7 @@ export interface AppDeps {
   ready: () => Promise<boolean>;
   stats: StatsApi | undefined;
   statsToken: string | undefined;
+  statsWriteToken?: string | undefined;
   /** Saves an app player's deletion request. Undefined when nothing could carry it out. */
   requestDeletion: ((code: string) => Promise<void>) | undefined;
   now?: () => Date;
@@ -197,17 +198,24 @@ export function createApp(deps: AppDeps) {
   );
 
   if (deps.stats && deps.statsToken) {
-    const token = Buffer.from(deps.statsToken);
+    const read = Buffer.from("Bearer " + deps.statsToken);
+    const write =
+      deps.statsWriteToken && deps.statsWriteToken !== deps.statsToken
+        ? Buffer.from("Bearer " + deps.statsWriteToken)
+        : null;
     app.use("/api/v1/*", async (c, next) => {
-      const given = Buffer.from(
-        c.req.header("authorization")?.replace(/^Bearer /, "") ?? "",
-      );
-      if (given.length !== token.length || !timingSafeEqual(given, token)) {
+      c.header("cache-control", "no-store");
+      const token = ["GET", "HEAD"].includes(c.req.method) ? read : write;
+      const given = Buffer.from(c.req.header("authorization") ?? "");
+      if (given.length !== token?.length || !timingSafeEqual(given, token)) {
         return c.json({ error: "unauthorized" }, 401);
       }
       await next();
     });
-    app.route("/api/v1", statsRoutes(deps.stats));
+    app.route(
+      "/api/v1",
+      statsRoutes(deps.stats, now, Boolean(deps.requestDeletion)),
+    );
   }
 
   return app;
