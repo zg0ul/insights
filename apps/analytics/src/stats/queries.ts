@@ -103,6 +103,18 @@ export async function summary(sql: Sql, range: Range): Promise<Summary> {
   return finish(row.s);
 }
 
+/** Time of the oldest pageview kept for a site, or null when it has none. */
+export async function firstSeen(
+  sql: Sql,
+  site: string,
+): Promise<string | null> {
+  const [row] = await sql<{ since: string }[]>`
+    select to_char(ts at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as since
+    from events where site_id = ${site} and type = 1
+    order by ts limit 1`;
+  return row?.since ?? null;
+}
+
 export interface Breakdown {
   name: string;
   visitors: number;

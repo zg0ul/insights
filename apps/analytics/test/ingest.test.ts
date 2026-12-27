@@ -1,5 +1,6 @@
 import { isbot } from "isbot";
 import { describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.ts";
 import { clientInfo, isCloudflare } from "../src/ingest/client-ip.ts";
 import {
   browser,
@@ -13,6 +14,7 @@ import { parsePayload } from "../src/ingest/payload.ts";
 import { createRateLimiter } from "../src/ingest/rate-limit.ts";
 import { Metrics } from "../src/metrics.ts";
 import { monthKey, visitorCode } from "../src/salts.ts";
+import { parseMask } from "../src/sites.ts";
 import { groupSources, sourceName } from "../src/stats/sources.ts";
 import { createWriter } from "../src/writer.ts";
 import type { EventRow } from "../src/db/schema.ts";
@@ -21,6 +23,33 @@ const CHROME_MAC =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
 const SAFARI_IPHONE =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+describe("config", () => {
+  it("keeps 24 months of raw events unless told otherwise", () => {
+    const env = { DATABASE_URL: "postgres://x" };
+    expect(loadConfig(env).retentionMonths).toBe(24);
+    expect(loadConfig({ ...env, RETENTION_MONTHS: "6" }).retentionMonths).toBe(
+      6,
+    );
+  });
+});
+
+describe("PostHog settings", () => {
+  const env = { DATABASE_URL: "postgres://x" };
+  it("are off when unset, and refused when half set", () => {
+    expect(
+      loadConfig({ ...env, POSTHOG_PROJECT_ID: "", POSTHOG_DELETE_KEY: "" })
+        .posthog,
+    ).toBeUndefined();
+    expect(() => loadConfig({ ...env, POSTHOG_PROJECT_ID: "7" })).toThrow(
+      "POSTHOG_DELETE_KEY",
+    );
+    expect(
+      loadConfig({ ...env, POSTHOG_PROJECT_ID: "7", POSTHOG_DELETE_KEY: "k" })
+        .posthog,
+    ).toEqual({ host: "https://eu.posthog.com", projectId: "7", key: "k" });
+  });
+});
 
 describe("payload", () => {
   const base = {
@@ -91,6 +120,39 @@ describe("enrich", () => {
     expect(cleanPath(new URL("https://x.com/"))).toBe("/");
     expect(cleanPath(new URL("https://x.com/caf%C3%A9"))).toBe("/café");
   });
+
+  it.each([
+    ["/join/ABCD2345", "/join/*"],
+    ["/join/ABCD2345/", "/join/*"],
+    ["//join//ABCD2345", "/join/*"],
+    ["/join%2FABCD2345", "/join/*"],
+    ["/join%2fABCD2345", "/join/*"],
+    ["/%6Aoin/ABCD2345", "/join/*"],
+    ["/join/ABCD2345/more", "/join/*"],
+    ["/.%2Fjoin/ABCD2345", "/join/*"],
+    ["/a%2F..%2Fjoin/ABCD2345", "/join/*"],
+    ["/a%2F%2E%2E%2Fjoin/ABCD2345", "/join/*"],
+    ["/%6Aoin/ABCD2345/%FF", "/join/*"],
+    ["/%FF%2F..%2F%6Aoin/ABCD2345", "/join/*"],
+    ["/join%252FABCD2345", "/join/*"],
+    ["/dev/join/ABCD2345", "/dev/join/*"],
+    ["/dashboard/sites/k57abc", "/dashboard/sites/*"],
+    ["/join", "/join"],
+    ["/JOIN/ABCD2345", "/join/*"],
+    ["/%4aoin/ABCD2345", "/join/*"],
+    ["/joining/us", "/joining/us"],
+    ["/dashboard", "/dashboard"],
+  ])("stores %s as %s", (path, stored) => {
+    const masks = ["/join/*", "/dev/join/*", "/dashboard/sites/*"];
+    expect(cleanPath(new URL(`https://x.com${path}`), masks)).toBe(stored);
+  });
+
+  it.each(["join/*", "/join", "/join/*x", "", "/*"])(
+    "refuses the mask %j",
+    (mask) => {
+      expect(() => parseMask(mask)).toThrow("Not a mask");
+    },
+  );
 
   it("keeps outside referrers as a host and drops the site's own", () => {
     const hosts = ["example.com"];

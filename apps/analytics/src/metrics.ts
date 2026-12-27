@@ -12,6 +12,7 @@ export const COUNTERS = {
   dropped_overflow: "Queue full while the database was unavailable",
   saved: "Events written to the database",
   flush_errors: "Failed batch writes",
+  deletion_not_saved: "App deletion requests that could not be saved",
 } as const;
 
 export type Counter = keyof typeof COUNTERS;

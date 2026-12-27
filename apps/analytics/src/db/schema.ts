@@ -16,6 +16,7 @@ export const sites = pgTable("sites", {
   id: text().primaryKey(),
   name: text().notNull(),
   hosts: text().array().notNull(),
+  pathMasks: text("path_masks").array().notNull().default([]),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -72,3 +73,11 @@ export const monthlyVisitors = pgTable(
   },
   (t) => [primaryKey({ columns: [t.siteId, t.month] })],
 );
+
+export const deletedDevices = pgTable("deleted_devices", {
+  hash: text().primaryKey(),
+  code: text(),
+  requestedAt: timestamp("requested_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});

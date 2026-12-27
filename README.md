@@ -7,7 +7,7 @@ Cookieless, privacy-first website analytics that I run for my own sites. Visitor
 
 - **One service for every site.** A 1.3 KB script (gzipped) goes on each page and reports to `/_i` on the site's own domain, so there are no third-party requests. Adding a site takes one script tag.
 - **Honest numbers.** Visitors, visits, bounces and time on screen are defined below and covered by tests against a real Postgres.
-- **Cheap to run.** One Node process and one Postgres database. Raw events are kept for 3 months and daily totals forever.
+- **Cheap to run.** One Node process and one Postgres database. Raw events are kept for 24 months and daily totals forever.
 
 ```
  portfolio · PasteIt · any new site
@@ -17,7 +17,7 @@ Cookieless, privacy-first website analytics that I run for my own sites. Visitor
  analytics service ── drop bots ── count people ── save in batches
             │
             ▼
- Postgres: raw events (monthly partitions, 3 months) + daily totals (kept)
+ Postgres: raw events (monthly partitions, 24 months) + daily totals (kept)
             │
             ▼
  GET /api/v1/stats  →  Insights page (portfolio admin)
@@ -33,7 +33,7 @@ Cookieless, privacy-first website analytics that I run for my own sites. Visitor
 
 What is stored for each event:
 
-- **Kept:** the path (never the query string or fragment), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
+- **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
 - **Not kept:** IP addresses, full user-agent strings, cookies, and anything stored in the browser.
 
 ## Definitions
@@ -94,6 +94,8 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 ## Adding a site
 
 1. Register it: `pnpm --filter @insights/analytics site add example.com "Example" example.com www.example.com`
+   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks. A mask covers the page's path only: campaign tags, a referrer's host, and event names and properties are saved as sent, so keep private values out of those.
+
 2. Route `Host(example.com) && PathPrefix(/_i)` to the service in Traefik (Coolify: a label on the analytics container).
 3. Add the script to the site's pages:
 
@@ -117,11 +119,27 @@ To call it before the script has loaded:
 
 `Authorization: Bearer $STATS_TOKEN`
 
-| Endpoint                                | Returns                                                                                                                                                                                      |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                         |
-| `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, countries, devices, browsers, OS, events and event properties. |
-| `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                              |
+| Endpoint                                | Returns                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                                                                                                                                                               |
+| `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, countries, devices, browsers, OS, events and event properties. `since` is the oldest pageview kept, and `previousComplete` says whether the whole previous period has data, so a comparison is fair. |
+| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete` in one call                                                                                                                                                                                                                                                  |
+| `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                    |
+
+## Deleting an app player's data
+
+Apps report to PostHog, and deleting there needs a private key that can't be inside an app. So an app sends `POST /_i/app/v1/delete` with `{ "device": "<its random 32-character code>" }`.
+
+| Answer | Meaning                                                             |
+| ------ | ------------------------------------------------------------------- |
+| `200`  | The request is saved, and the app can stop asking                   |
+| `400`  | Not a full device code                                              |
+| `429`  | Too many requests from this address                                 |
+| `503`  | Not saved, or deletion is not set up here. The app asks again later |
+
+The hourly job then deletes the person and their events at PostHog, and tries again until PostHog accepts. It waits 15 minutes first, because PostHog only deletes events it has already processed. After that the code is forgotten and only its hash is kept.
+
+Set it up with `POSTHOG_PROJECT_ID` and `POSTHOG_DELETE_KEY`, a personal API key that has only the `person:write` scope on that one project.
 
 ## Running it
 

@@ -2,15 +2,41 @@
 // Query strings and fragments are never stored: they can hold tokens or
 // personal data (PasteIt links, password resets).
 
-export function cleanPath(url: URL): string {
-  let path = url.pathname;
-  try {
-    path = decodeURI(path);
-  } catch {
-    // keep it encoded
+/**
+ * The path to store. When it starts with one of the site's masks, the mask is
+ * stored instead of the path, so what `*` stands for is never saved.
+ */
+export function cleanPath(url: URL, masks: readonly string[] = []): string {
+  // Servers serve /join/x for //join/x, /join%2Fx and /a%2F..%2Fjoin/x, so
+  // masks must see all of them as the same path.
+  const parts: string[] = [];
+  for (const part of url.pathname.split(/\/|%(?:25)*2f/i).map(decode)) {
+    if (part === "..") parts.pop();
+    else if (part !== "" && part !== ".") parts.push(part);
   }
-  if (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
-  return path.slice(0, 500) || "/";
+  const path = `/${parts.join("/")}`;
+  const mask = masks.find((m) => startsWithMask(path, m));
+  return (mask ?? path).slice(0, 500);
+}
+
+/** One path segment decoded; left as it is when it has a broken escape. */
+function decode(segment: string): string {
+  try {
+    return decodeURI(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function startsWithMask(path: string, mask: string): boolean {
+  const parts = path.split("/");
+  return mask
+    .split("/")
+    .every((m, i) =>
+      m === "*"
+        ? Boolean(parts[i])
+        : m.toLowerCase() === parts[i]?.toLowerCase(),
+    );
 }
 
 export function stripWww(host: string): string {
