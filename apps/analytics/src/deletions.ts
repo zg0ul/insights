@@ -31,7 +31,8 @@ export async function requestDeletion(sql: Sql, code: string): Promise<void> {
 
 /**
  * Deletes at PostHog everyone who asked, and forgets their codes once PostHog
- * has accepted. Throws otherwise, so the next run tries again. Returns how many.
+ * has accepted. Throws when any call failed, after trying them all, so the next
+ * run tries those again. Returns how many.
  */
 export async function sendDeletions(
   sql: Sql,
@@ -43,10 +44,30 @@ export async function sendDeletions(
   const due = await sql<{ code: string }[]>`
     select code from deleted_devices
     where code is not null and requested_at <= ${before}
-    order by requested_at limit ${BATCH}`;
-  if (due.length === 0) return 0;
-  const codes = due.map((row) => row.code);
+    order by requested_at`;
 
+  const failures: unknown[] = [];
+  for (let i = 0; i < due.length; i += BATCH) {
+    const codes = due.slice(i, i + BATCH).map((row) => row.code);
+    try {
+      await deleteAtPostHog(posthog, codes, request);
+      // A request repeated meanwhile has a later time and stays for the next run.
+      await sql`
+        update deleted_devices set code = null
+        where code = any(${codes}) and requested_at <= ${before}`;
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+  return due.length;
+}
+
+async function deleteAtPostHog(
+  posthog: PostHogConfig,
+  codes: string[],
+  request: typeof fetch,
+): Promise<void> {
   const response = await request(
     `${posthog.host}/api/projects/${posthog.projectId}/persons/bulk_delete/`,
     {
@@ -70,10 +91,4 @@ export async function sendDeletions(
   };
   const failed = errors.filter((e) => e.step !== "log_activity").length;
   if (failed) throw new Error(`PostHog could not delete ${failed} people`);
-
-  // A request repeated meanwhile has a later time and stays for the next run.
-  await sql`
-    update deleted_devices set code = null
-    where code = any(${codes}) and requested_at <= ${before}`;
-  return codes.length;
 }

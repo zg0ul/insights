@@ -601,6 +601,39 @@ describe.skipIf(!url)("with a database", () => {
       );
     });
 
+    it("does not let a failing batch hold up the next one", async () => {
+      await sql`
+        insert into deleted_devices (hash, code, requested_at)
+        select n::text, lpad(to_hex(n), 32, '0'), now() - interval '1 day' + n * interval '1 second'
+        from generate_series(1, 1001) n`.execute();
+      const batches: string[][] = [];
+      const request = async (_: unknown, init?: RequestInit) => {
+        batches.push(
+          (JSON.parse(init?.body as string) as { distinct_ids: string[] })
+            .distinct_ids,
+        );
+        const failed = batches.length === 1 ? [{ step: "delete" }] : [];
+        return Response.json({ deletion_errors: failed }, { status: 202 });
+      };
+      await expect(
+        sendDeletions(sql, posthog, new Date(), request),
+      ).rejects.toThrow("PostHog");
+      expect(batches.map((b) => b.length)).toEqual([1000, 1]);
+      const waiting = (await rows()).filter((row) => row.code !== null);
+      expect(waiting).toHaveLength(1000);
+    });
+
+    it("keeps a request that is repeated while PostHog is answering", async () => {
+      await ask({ device: code });
+      await sql`update deleted_devices set requested_at = now() - interval '20 minutes'`.execute();
+      const request = async () => {
+        await ask({ device: code });
+        return Response.json({ deletion_errors: [] }, { status: 202 });
+      };
+      await sendDeletions(sql, posthog, new Date(), request);
+      expect((await rows())[0]?.code).toBe(code);
+    });
+
     it("counts a missing log note as deleted", async () => {
       await ask({ device: code });
       const ph = fake(202, { deletion_errors: [{ step: "log_activity" }] });
