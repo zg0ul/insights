@@ -2,6 +2,10 @@
 // partitioned. Change both together.
 import {
   bigint,
+  boolean,
+  foreignKey,
+  index,
+  uuid,
   date,
   integer,
   jsonb,
@@ -81,3 +85,97 @@ export const deletedDevices = pgTable("deleted_devices", {
     .notNull()
     .defaultNow(),
 });
+
+export const apps = pgTable("apps", {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  copiedUntil: timestamp("copied_until", { withTimezone: true }),
+});
+
+export const devices = pgTable(
+  "devices",
+  {
+    app: text()
+      .notNull()
+      .references(() => apps.id),
+    device: text().notNull(),
+    id: uuid().unique().notNull().defaultRandom(),
+    firstSeen: timestamp("first_seen", { withTimezone: true }).notNull(),
+    lastSeen: timestamp("last_seen", { withTimezone: true }).notNull(),
+    platform: text(),
+    osVersion: text("os_version"),
+    model: text(),
+    appVersion: text("app_version"),
+    language: text(),
+    country: text(),
+    state: jsonb(),
+    best: jsonb(),
+    stateAt: timestamp("state_at", { withTimezone: true }),
+    stateReceivedAt: timestamp("state_received_at", { withTimezone: true }),
+    stateEventId: text("state_event_id"),
+    excluded: boolean().notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.app, t.device] }),
+    index("devices_last_seen").on(t.app, t.lastSeen.desc()),
+  ],
+);
+
+export const deviceInstalls = pgTable(
+  "device_installs",
+  {
+    app: text().notNull(),
+    device: text().notNull(),
+    install: text().notNull(),
+    firstSeen: timestamp("first_seen", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.app, t.device, t.install] }),
+    foreignKey({
+      columns: [t.app, t.device],
+      foreignColumns: [devices.app, devices.device],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const deviceAccounts = pgTable(
+  "device_accounts",
+  {
+    app: text().notNull(),
+    device: text().notNull(),
+    account: text().notNull(),
+    firstSeen: timestamp("first_seen", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.app, t.device, t.account] }),
+    foreignKey({
+      columns: [t.app, t.device],
+      foreignColumns: [devices.app, devices.device],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const appEvents = pgTable(
+  "app_events",
+  {
+    app: text().notNull(),
+    device: text().notNull(),
+    eventId: text("event_id").notNull(),
+    install: text().notNull(),
+    happenedAt: timestamp("happened_at", { withTimezone: true }).notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    appVersion: text("app_version"),
+    name: text().notNull(),
+    properties: jsonb().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.app, t.device, t.eventId] }),
+    foreignKey({
+      columns: [t.app, t.device],
+      foreignColumns: [devices.app, devices.device],
+    }).onDelete("cascade"),
+    index("app_events_period").on(t.app, t.happenedAt),
+    index("app_events_timeline").on(t.app, t.device, t.happenedAt.desc()),
+    index("app_events_received").on(t.app, t.receivedAt),
+  ],
+);

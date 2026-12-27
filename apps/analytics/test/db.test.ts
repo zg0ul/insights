@@ -115,6 +115,7 @@ describe.skipIf(!url)("with a database", () => {
       "0001_init.sql",
       "0002_path_masks.sql",
       "0003_deleted_devices.sql",
+      "0004_app_data.sql",
     ]);
     expect(await migrate(sql)).toEqual([]);
     await runJobs(sql, { now: at(0), retentionMonths: 3 });
