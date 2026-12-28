@@ -70,9 +70,55 @@ describe.skipIf(!url)("private game reports", () => {
   });
   beforeEach(async () => {
     await sql`truncate devices,deleted_devices cascade`;
-    await sql`update apps set copied_until=null where id in ('suuuperxo','suuuperxo-dev')`;
+    await sql`update apps set copied_until=null`;
   });
 
+  it.each(["staging", "development"])(
+    "restricts the %s report to the dashboard and rejects cross-environment IDs",
+    async (environment) => {
+      await seed();
+      const root = base + "/environments/" + environment;
+      const legacy = createApp(deps);
+      for (const url of [
+        root + "?" + range,
+        root + "/events?" + range + "&event=progress&property=level",
+        root + "/players/" + id,
+      ]) {
+        expect(
+          (
+            await legacy.request(url, {
+              headers: { authorization: "Bearer read" },
+            })
+          ).status,
+        ).toBe(401);
+        expect((await call(url, "GET", "Bearer read")).status).toBe(401);
+      }
+      expect(await (await call(root + "?" + range)).json()).toEqual({
+        connected: false,
+      });
+      expect((await call(root + "/players/" + id)).status).toBe(404);
+      expect(
+        (await call(root + "/players/" + id, "DELETE", "Bearer write")).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(
+            root + "/players/" + id + "/exclude",
+            "POST",
+            "Bearer write",
+            '{"excluded":true}',
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(
+            root + "/events?" + range + "&event=progress&property=level",
+          )
+        ).status,
+      ).toBe(200);
+    },
+  );
   it("requires a distinct write credential and an explicit bearer scheme", async () => {
     expect((await call(undefined, "GET", "read")).status).toBe(401);
     expect((await call(path, "DELETE")).status).toBe(401);

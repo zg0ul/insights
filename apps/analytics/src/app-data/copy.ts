@@ -1,11 +1,10 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Sql } from "../db/client.ts";
 import type { PostHogConfig } from "../deletions.ts";
-import { gameIds, productionGame, type GameId } from "./games.ts";
-import { parseExportRow } from "./event.ts";
+import { parseExportRow, type Product } from "./event.ts";
 import { storeEvent } from "./store.ts";
 
-export type CopyConfig = PostHogConfig & { androidPublicFrom?: Date };
+export type CopyConfig = PostHogConfig & { products: readonly Product[] };
 
 const START = Date.parse("2026-12-26T00:00:00Z");
 const WEEK = 7 * 86400000;
@@ -17,13 +16,33 @@ export async function copyEvents(
   now: Date,
   request: typeof fetch = fetch,
 ) {
-  const apps = await sql<{ id: GameId; copied_until: string | null }[]>`
-    select id,copied_until from apps where id=any(${[...gameIds]}) order by id=${productionGame} desc`;
-  if (apps.length !== gameIds.length) throw new Error("Missing app");
+  const streams = new Map<string, { product: string; environment: string }>();
+  for (const product of config.products) {
+    for (const { id, environment } of product.streams) {
+      if (streams.has(id)) throw new Error("Duplicate storage key");
+      streams.set(id, { product: product.id, environment });
+    }
+  }
+  const apps = await sql<
+    {
+      id: string;
+      product: string;
+      environment: string;
+      copied_until: string | null;
+    }[]
+  >`
+    select id,product,environment,copied_until from apps where id=any(${[...streams.keys()]}) order by (environment='production') desc`;
+  if (apps.length !== streams.size) throw new Error("Missing app");
   // Run production first during the one-time test-build backfill. Once
-  // checkpoints agree, one export covers both environments every hour.
-  const groups = new Map<number, GameId[]>();
+  // checkpoints agree, one export covers all environments every hour.
+  const groups = new Map<number, string[]>();
   for (const app of apps) {
+    const expected = streams.get(app.id);
+    if (
+      expected?.product !== app.product ||
+      expected.environment !== app.environment
+    )
+      throw new Error("Mismatched product registration");
     const cursor = app.copied_until ? Date.parse(app.copied_until) : START;
     const ids = groups.get(cursor) ?? [];
     ids.push(app.id);
@@ -40,8 +59,8 @@ export async function copyEvents(
         new Date(end),
         request,
       )) {
-        const event = parseExportRow(row, ids);
-        if (event) await storeEvent(sql, event, config.androidPublicFrom);
+        const event = parseExportRow(row, config.products, ids);
+        if (event) await storeEvent(sql, event);
       }
       // An overlapping run on another instance must never rewind the cursor.
       await sql`update apps set copied_until=greatest(copied_until,${new Date(end).toISOString()}) where id=any(${ids})`;

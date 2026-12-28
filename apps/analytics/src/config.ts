@@ -1,3 +1,4 @@
+import { registeredProducts } from "./products/index.ts";
 import type { CopyConfig } from "./app-data/copy.ts";
 import type { PostHogConfig } from "./deletions.ts";
 
@@ -54,15 +55,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const key = env.POSTHOG_EXPORT_KEY;
   if (key && !deletion)
     throw new Error("POSTHOG_EXPORT_KEY requires deletion settings");
-  const androidPublicFrom = env.ANDROID_PUBLIC_FROM
-    ? new Date(env.ANDROID_PUBLIC_FROM)
-    : undefined;
-  if (androidPublicFrom && !Number.isFinite(+androidPublicFrom))
-    throw new Error("Invalid ANDROID_PUBLIC_FROM");
+  const products = registeredProducts(env);
   return {
     dashboardReadToken,
     statsWriteToken,
-    copy: key && deletion ? { ...deletion, key, androidPublicFrom } : undefined,
+    copy: key && deletion ? { ...deletion, key, products } : undefined,
     port: int(env.PORT, 8790),
     host: env.HOST ?? "0.0.0.0",
     databaseUrl,

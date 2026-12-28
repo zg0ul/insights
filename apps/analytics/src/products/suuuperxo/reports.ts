@@ -1,6 +1,6 @@
-import type { Tx } from "../db/client.ts";
+import type { Tx } from "../../db/client.ts";
 
-import type { GameId } from "../app-data/games.ts";
+import type { GameId } from "./product.ts";
 
 interface Period {
   from: Date;

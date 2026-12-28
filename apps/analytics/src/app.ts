@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isbot } from "isbot";
-import { productionGame } from "./app-data/games.ts";
+import { allowsLegacyRead } from "./products/index.ts";
 import { EventType } from "./db/schema.ts";
 import type { EventRow } from "./db/schema.ts";
 import { isDeviceCode } from "./deletions.ts";
@@ -204,7 +204,6 @@ export function createApp(deps: AppDeps) {
     const dashboard = deps.dashboardReadToken
       ? Buffer.from("Bearer " + deps.dashboardReadToken)
       : null;
-    const productionPath = "/api/v1/apps/" + productionGame;
     const websitePaths = new Set([
       "/api/v1/sites",
       "/api/v1/stats",
@@ -222,10 +221,7 @@ export function createApp(deps: AppDeps) {
         given.length === token?.length && timingSafeEqual(given, token);
       // Preserve legacy production access only. Test players always
       // require the dedicated dashboard credential.
-      const legacyGame =
-        !dashboard &&
-        (c.req.path === productionPath ||
-          c.req.path.startsWith(productionPath + "/"));
+      const legacyGame = !dashboard && allowsLegacyRead(c.req.path);
       const authorized = ["GET", "HEAD"].includes(c.req.method)
         ? matches(dashboard) ||
           ((legacyGame || websitePaths.has(c.req.path)) && matches(read))

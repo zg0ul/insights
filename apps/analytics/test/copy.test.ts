@@ -6,10 +6,17 @@ import {
   requestDeletionById,
   sendDeletions,
 } from "../src/deletions.ts";
-import { translate } from "../src/app-data/event.ts";
+import { compileCatalog } from "../src/app-data/catalog.ts";
+import { translate } from "./support/translate.ts";
+import { registeredProducts } from "../src/products/index.ts";
 import { copyEvents } from "../src/app-data/copy.ts";
 
-const posthog = { host: "https://example.test", projectId: "7", key: "export" };
+const posthog = {
+  products: registeredProducts(),
+  host: "https://example.test",
+  projectId: "7",
+  key: "export",
+};
 const device = "a".repeat(32);
 const match = {
   match_id: "game1",
@@ -235,6 +242,113 @@ describe.skipIf(!url)("app copy", () => {
     });
     expect(JSON.stringify(rows)).not.toContain("secret");
   });
+  it("rolls back a failed product update with its event and retries once", async () => {
+    const { request } = fake([JSON.stringify(event("retry"))]);
+    const product = posthog.products[0];
+    if (!product) throw new Error("Missing product");
+    const failing = {
+      ...product,
+      afterInsert: async () => {
+        throw new Error("projection failed");
+      },
+    };
+    await expect(
+      copyEvents(sql, { ...posthog, products: [failing] }, first, request),
+    ).rejects.toThrow("projection failed");
+    expect(await cursor()).toBeNull();
+    expect(await sql`select event_id from app_events`).toHaveLength(0);
+    expect(await sql`select id from devices`).toHaveLength(0);
+    await copyEvents(sql, posthog, first, request);
+    expect(await sql`select state->'level' as level from devices`).toEqual([
+      { level: 1 },
+    ]);
+  });
+  it("imports a second product without inheriting game event, progress or Android rules", async () => {
+    const catalog = compileCatalog({
+      version: 1,
+      events: { progress: { required: { pages: "count" } } },
+      enums: {},
+    });
+    const reader = {
+      id: "reader",
+      streams: [{ id: "reader", environment: "production" }] as const,
+      catalogs: [catalog],
+    };
+    await sql`insert into apps(id,product,environment,name) values ('reader','reader','production','Reader')`;
+    try {
+      const rows = [
+        event("same"),
+        event("same", { app: "reader", environment: "production", pages: 4 }),
+        event(
+          "unknown",
+          { app: "reader", environment: "production" },
+          "app_open",
+        ),
+      ];
+      await copyEvents(
+        sql,
+        { ...posthog, products: [...posthog.products, reader] },
+        first,
+        fake([rows.map((row) => JSON.stringify(row)).join("\n")]).request,
+      );
+      expect(
+        await sql`select app,excluded,state,properties,schema_version from devices join app_events using(app,device) order by app`,
+      ).toMatchObject([
+        {
+          app: "reader",
+          excluded: false,
+          state: null,
+          properties: { pages: 4 },
+          schema_version: 1,
+        },
+        {
+          app: "suuuperxo",
+          excluded: true,
+          state: { level: 1 },
+          schema_version: 1,
+        },
+      ]);
+    } finally {
+      await sql`delete from devices where app='reader'`;
+      await sql`delete from apps where id='reader'`;
+    }
+  });
+  it("keeps identical IDs distinct across all environments and maps installed builds without guessing", async () => {
+    const rows = [
+      { schema: 2, environment: "production", level: 2 },
+      { schema: 2, environment: "staging", level: 3 },
+      { schema: 2, environment: "development", level: 4 },
+      { app: "suuuperxo-dev", level: 5 },
+    ].map((props) => event("shared", props));
+    rows.push(
+      event("legacy", { level: 1 }),
+      event("bad", { environment: "staging" }),
+      event("absent", { schema: 2 }),
+      event("unknown", { schema: 2, environment: "preview" }),
+      event("spoof", {
+        schema: 2,
+        app: "suuuperxo-dev",
+        environment: "production",
+      }),
+    );
+    await copyEvents(
+      sql,
+      posthog,
+      first,
+      fake([rows.map((r) => JSON.stringify(r)).join("\n")]).request,
+    );
+    expect(await sql`select * from app_events`).toHaveLength(5);
+    expect(
+      await sql`select environment, best->'level' as level, excluded from devices d join apps a on d.app=a.id where product='suuuperxo' order by environment`,
+    ).toEqual([
+      { environment: "development", level: 4, excluded: false },
+      { environment: "legacy", level: 5, excluded: false },
+      { environment: "production", level: 2, excluded: true },
+      { environment: "staging", level: 3, excluded: false },
+    ]);
+    await requestDeletion(sql, device);
+    expect(await sql`select * from devices`).toHaveLength(0);
+  });
   it("backfills test builds independently and then shares the export without mixing devices", async () => {
     await sql`update apps set copied_until=${first.toISOString()} where id='suuuperxo'`;
     const dev = event("same", {
@@ -399,7 +513,12 @@ describe.skipIf(!url)("app copy", () => {
     ]);
   });
   it("admits Android after launch and keeps a manual exclusion across copies", async () => {
-    const config = { ...posthog, androidPublicFrom: first };
+    const config = {
+      ...posthog,
+      products: registeredProducts({
+        ANDROID_PUBLIC_FROM: first.toISOString(),
+      }),
+    };
     await copyEvents(
       sql,
       config,
@@ -424,7 +543,9 @@ describe.skipIf(!url)("app copy", () => {
     const { request } = fake([JSON.stringify(event("one"))]);
     await copyEvents(sql, posthog, first, request);
     const [row] = await sql<{ id: string }[]>`select id from devices`;
-    expect(await requestDeletionById(sql, String(row?.id))).toBe(true);
+    expect(await requestDeletionById(sql, String(row?.id), "suuuperxo")).toBe(
+      true,
+    );
     await sendDeletions(
       sql,
       posthog,

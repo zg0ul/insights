@@ -1,0 +1,200 @@
+{
+  "version": 2,
+  "events": {
+    "app_open": {
+      "required": {}
+    },
+    "progress": {
+      "required": {
+        "level": "count",
+        "xp": "count",
+        "coins": "count",
+        "wins": "count",
+        "puzzles": "count",
+        "achievements": "list",
+        "items": "list"
+      }
+    },
+    "match_start": {
+      "required": {
+        "match_id": "text",
+        "variant": "variant",
+        "time_control": "time_control",
+        "opponent": "opponent",
+        "match_type": "match_type",
+        "rematch": "flag"
+      },
+      "optional": {
+        "difficulty": "difficulty"
+      }
+    },
+    "match_first_move": {
+      "required": {
+        "match_id": "text",
+        "variant": "variant",
+        "time_control": "time_control",
+        "opponent": "opponent",
+        "match_type": "match_type"
+      },
+      "optional": {
+        "difficulty": "difficulty"
+      }
+    },
+    "match_end": {
+      "required": {
+        "match_id": "text",
+        "variant": "variant",
+        "time_control": "time_control",
+        "opponent": "opponent",
+        "match_type": "match_type",
+        "outcome": "outcome",
+        "moves": "count"
+      },
+      "optional": {
+        "difficulty": "difficulty",
+        "reason": "end_reason",
+        "duration_s": "count",
+        "resets": "count",
+        "boards_won": "count",
+        "boards_lost": "count"
+      }
+    },
+    "match_imported": {
+      "required": {
+        "match_id": "text",
+        "variant": "variant",
+        "time_control": "time_control",
+        "opponent": "opponent",
+        "match_type": "match_type",
+        "outcome": "outcome",
+        "played_at": "timestamp"
+      },
+      "optional": {
+        "difficulty": "difficulty",
+        "moves": "count"
+      }
+    },
+    "match_abandon": {
+      "required": {
+        "match_id": "text",
+        "variant": "variant",
+        "time_control": "time_control",
+        "opponent": "opponent",
+        "match_type": "match_type",
+        "moves": "count"
+      },
+      "optional": {
+        "difficulty": "difficulty"
+      }
+    },
+    "rematch_vote": {
+      "required": {
+        "match_id": "text",
+        "variant": "variant",
+        "time_control": "time_control",
+        "opponent": "opponent",
+        "match_type": "match_type",
+        "accept": "flag"
+      },
+      "optional": {
+        "difficulty": "difficulty"
+      }
+    },
+    "ad_shown": {
+      "required": {}
+    },
+    "cosmetic_equipped": {
+      "required": {
+        "category": "text",
+        "item": "text"
+      }
+    },
+    "cosmetic_unlocked": {
+      "required": {
+        "item": "text",
+        "source": "text"
+      }
+    },
+    "onboarding_complete": {
+      "required": {}
+    },
+    "practice_complete": {
+      "required": {}
+    },
+    "room_created": {
+      "required": {
+        "variant": "variant",
+        "time_control": "time_control"
+      }
+    },
+    "room_joined": {
+      "required": {}
+    },
+    "invite_shared": {
+      "required": {}
+    },
+    "puzzle_start": {
+      "required": {
+        "win_in": "count",
+        "today": "flag"
+      }
+    },
+    "puzzle_solved": {
+      "required": {
+        "win_in": "count",
+        "today": "flag",
+        "hinted": "flag"
+      }
+    },
+    "achievement_unlocked": {
+      "required": {
+        "achievement": "text"
+      }
+    },
+    "level_up": {
+      "required": {
+        "level": "count"
+      }
+    },
+    "store_viewed": {
+      "required": {}
+    },
+    "purchase_started": {
+      "required": {
+        "product": "text"
+      }
+    },
+    "purchase_completed": {
+      "required": {
+        "product": "text"
+      }
+    },
+    "purchase_failed": {
+      "required": {
+        "product": "text",
+        "reason": "text"
+      }
+    },
+    "restore_completed": {
+      "required": {
+        "restored": "flag"
+      }
+    }
+  },
+  "enums": {
+    "variant": ["classic", "reset_rush"],
+    "time_control": ["untimed", "turn_15", "turn_30", "turn_60"],
+    "opponent": ["same_device", "bot", "online"],
+    "match_type": ["casual", "private", "practice"],
+    "difficulty": ["easy", "medium", "hard", "impossible"],
+    "outcome": ["win", "loss", "draw", "x_won", "o_won"],
+    "end_reason": [
+      "board_win",
+      "majority",
+      "most_boards",
+      "draw",
+      "timeout",
+      "resign"
+    ]
+  }
+}
