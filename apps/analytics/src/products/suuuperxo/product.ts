@@ -22,6 +22,7 @@ export function gameProduct(env: NodeJS.ProcessEnv): Product {
 
   return {
     id: productionGame,
+    copyFrom: new Date("2026-12-26T00:00:00Z"),
     legacySchema: v1.version,
     streams,
     catalogs,

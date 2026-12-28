@@ -294,6 +294,7 @@ describe.skipIf(!url)("app copy", () => {
     });
     const reader = {
       id: "reader",
+      copyFrom: new Date("2026-12-27T11:59:00Z"),
       streams: [{ id: "reader", environment: "production" }] as const,
       catalogs: [catalog],
     };
@@ -308,12 +309,28 @@ describe.skipIf(!url)("app copy", () => {
           "app_open",
         ),
       ];
+      const config = { ...posthog, products: [...posthog.products, reader] };
+      const initial = fake([rows.map((row) => JSON.stringify(row)).join("\n")]);
+      await copyEvents(sql, config, first, initial.request);
+      expect(initial.ranges.map((r) => r.data_interval_start).sort()).toEqual([
+        "2026-12-26T00:00:00.000Z",
+        reader.copyFrom.toISOString(),
+      ]);
+      // Even the overlap on the next run must respect the later launch.
+      const next = fake([]);
+      await copyEvents(sql, config, later, next.request);
+      expect(next.ranges.map((r) => r.data_interval_start).sort()).toEqual([
+        "2026-12-27T11:45:00.000Z",
+        reader.copyFrom.toISOString(),
+      ]);
+      const aligned = fake([]);
       await copyEvents(
         sql,
-        { ...posthog, products: [...posthog.products, reader] },
-        first,
-        fake([rows.map((row) => JSON.stringify(row)).join("\n")]).request,
+        config,
+        new Date(+later + 3600000),
+        aligned.request,
       );
+      expect(aligned.ranges).toHaveLength(1);
       expect(
         await sql`select app,excluded,state,properties,schema_version from devices join app_events using(app,device) order by app`,
       ).toMatchObject([

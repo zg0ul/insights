@@ -10,6 +10,7 @@ export interface Stream {
 
 export interface Product {
   id: string;
+  copyFrom: Date;
   streams: readonly Stream[];
   legacySchema?: number;
   catalogs: readonly ReturnType<typeof compileCatalog>[];

@@ -124,6 +124,7 @@ export const devices = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.app, t.device] }),
+    index("devices_by_device").on(t.device),
     index("devices_last_seen").on(t.app, t.lastSeen.desc()),
   ],
 );

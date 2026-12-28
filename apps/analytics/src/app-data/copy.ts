@@ -1,12 +1,16 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Sql } from "../db/client.ts";
 import type { PostHogConfig } from "../deletions.ts";
-import { parseExportRow, type Product } from "./event.ts";
+import { parseExportRow, type Product, type Stream } from "./event.ts";
 import { storeEvent } from "./store.ts";
 
 export type CopyConfig = PostHogConfig & { products: readonly Product[] };
 
-const START = Date.parse("2026-12-26T00:00:00Z");
+interface StreamKey {
+  product: string;
+  environment: Stream["environment"];
+}
+
 const WEEK = 7 * 86400000;
 const OVERLAP = 15 * 60000;
 
@@ -16,20 +20,18 @@ export async function copyEvents(
   now: Date,
   request: typeof fetch = fetch,
 ) {
-  const streams = new Map<string, { product: string; environment: string }>();
+  const streams = new Map<string, StreamKey & { copyFrom: number }>();
   for (const product of config.products) {
+    const copyFrom = product.copyFrom.getTime();
+    if (!Number.isFinite(copyFrom))
+      throw new Error("Invalid product start date");
     for (const { id, environment } of product.streams) {
       if (streams.has(id)) throw new Error("Duplicate storage key");
-      streams.set(id, { product: product.id, environment });
+      streams.set(id, { product: product.id, environment, copyFrom });
     }
   }
   const apps = await sql<
-    {
-      id: string;
-      product: string;
-      environment: string;
-      copied_until: string | null;
-    }[]
+    (StreamKey & { id: string; copied_until: string | null })[]
   >`
     select id,product,environment,copied_until from apps where id=any(${[...streams.keys()]}) order by (environment='production') desc`;
   if (apps.length !== streams.size) throw new Error("Missing app");
@@ -43,15 +45,20 @@ export async function copyEvents(
       expected.environment !== app.environment
     )
       throw new Error("Mismatched product registration");
-    const cursor = app.copied_until ? Date.parse(app.copied_until) : START;
-    const ids = groups.get(cursor) ?? [];
+    const cursor = app.copied_until
+      ? Date.parse(app.copied_until)
+      : expected.copyFrom;
+    if (cursor >= +now) continue;
+    // Group by the actual request window. Products with different launch
+    // dates can still share an export once the overlap clears both dates.
+    const start = Math.max(expected.copyFrom, cursor - OVERLAP);
+    const ids = groups.get(start) ?? [];
     ids.push(app.id);
-    groups.set(cursor, ids);
+    groups.set(start, ids);
   }
   for (const [since, ids] of groups) {
-    let cursor = since;
-    while (cursor < +now) {
-      const start = Math.max(START, cursor - OVERLAP);
+    let start = since;
+    while (start < +now) {
       const end = Math.min(start + WEEK, +now);
       for await (const row of exportRows(
         config,
@@ -64,7 +71,8 @@ export async function copyEvents(
       }
       // An overlapping run on another instance must never rewind the cursor.
       await sql`update apps set copied_until=greatest(copied_until,${new Date(end).toISOString()}) where id=any(${ids})`;
-      cursor = end;
+      if (end === +now) break;
+      start = end - OVERLAP;
     }
   }
 }

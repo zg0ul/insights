@@ -1,5 +1,6 @@
 // Runs against a real Postgres: TEST_DATABASE_URL=postgres://... pnpm test
 // The database is wiped first, so never point it at real data.
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.ts";
 import { createDb, migrate } from "../src/db/client.ts";
@@ -118,6 +119,7 @@ describe.skipIf(!url)("with a database", () => {
       "0004_app_data.sql",
       "0005_staging_players.sql",
       "0006_product_environments.sql",
+      "0007_device_erasure_index.sql",
     ]);
     expect(await migrate(sql)).toEqual([]);
     await runJobs(sql, { now: at(0), retentionMonths: 3 });
@@ -130,6 +132,48 @@ describe.skipIf(!url)("with a database", () => {
 
   afterAll(async () => {
     await sql.end();
+  });
+
+  it("preserves both existing player histories and checkpoints when adding environments", async () => {
+    await sql.begin(async (tx) => {
+      await tx`create schema upgrade_fixture`;
+      await tx`set local search_path to upgrade_fixture`;
+      async function apply(file: string) {
+        const source = new URL("../migrations/" + file, import.meta.url);
+        await tx.unsafe(await readFile(source, "utf8"));
+      }
+      await apply("0004_app_data.sql");
+      await apply("0005_staging_players.sql");
+      await tx`update apps set copied_until=case when id='suuuperxo' then '2026-12-27 10:00Z'::timestamptz else '2026-12-27 08:00Z'::timestamptz end`;
+      await tx`insert into devices(app,device,first_seen,last_seen,state)
+         select id,repeat('a',32),now(),now(),'{"level":3}' from apps`;
+      await tx`insert into app_events(app,device,event_id,install,happened_at,received_at,name,properties)
+         select app,device,'same',repeat('b',32),now(),now(),'app_open','{}' from devices`;
+      const history = () =>
+        tx`select d.id,app,copied_until,state,event_id from devices d join apps a on d.app=a.id join app_events using(app,device) order by app`;
+      const before = await history();
+      expect(before).toHaveLength(2);
+      await apply("0006_product_environments.sql");
+      expect(await history()).toEqual(before);
+      expect(
+        await tx`select 1 from app_events where schema_version=1`,
+      ).toHaveLength(2);
+      expect(
+        await tx`select environment,copied_until is null as fresh from apps where product='suuuperxo' order by environment`,
+      ).toEqual([
+        { environment: "development", fresh: true },
+        { environment: "legacy", fresh: false },
+        { environment: "production", fresh: false },
+        { environment: "staging", fresh: true },
+      ]);
+      await tx`drop schema upgrade_fixture cascade`;
+    });
+  });
+
+  it("indexes device codes for erasure across environments", async () => {
+    expect(
+      await sql`select indexname from pg_indexes where schemaname='public' and tablename='devices' and indexdef like '%(device)'`,
+    ).toHaveLength(1);
   });
 
   it("records real visits and drops the rest", async () => {
