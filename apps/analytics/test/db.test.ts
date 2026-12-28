@@ -54,12 +54,23 @@ describe.skipIf(!url)("with a database", () => {
     country: () => undefined,
     trustCloudflare: true,
     trackerScript: "/* tracker */",
+    privateTrackerScript: "/* private */",
     socketAddress: () => "10.0.0.2",
     ready: async () => true,
     stats: { sql, sites: siteRegistry },
     statsToken: TOKEN,
     requestDeletion: (code) => requestDeletion(sql, code),
     now: () => clock,
+  });
+
+  it.each([
+    ["/_i/s.js", "/* tracker */"],
+    ["/_i/private.js", "/* private */"],
+  ])("serves the correct bundle at %s", async (path, bundle) => {
+    const response = await app.request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/javascript");
+    expect(await response.text()).toBe(bundle);
   });
 
   const save = async () => {

@@ -77,6 +77,11 @@ const trackerScript = await readFile(
   "utf8",
 );
 
+const privateTrackerScript = await readFile(
+  new URL(import.meta.resolve("@insights/tracker/private.js")),
+  "utf8",
+);
+
 const siteRegistry = createSiteRegistry(db);
 const app = createApp({
   sites: siteRegistry,
@@ -89,6 +94,7 @@ const app = createApp({
   country: await loadCountryLookup(config.geoDbPath),
   trustCloudflare: config.trustCloudflare,
   trackerScript,
+  privateTrackerScript,
   socketAddress: (c) => getConnInfo(c).remote.address,
   ready: async () => {
     try {

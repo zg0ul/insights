@@ -178,3 +178,134 @@ describe("tracker", () => {
     expect(events).toMatchObject([{ n: "early", p: { a: 1 } }]);
   });
 });
+
+describe("private tracker", () => {
+  function visit({
+    origin = "https://www.pasteit.live",
+    site = "pasteit.live",
+    paths = "/ /privacy /dashboard/sites/* /join/*",
+    src = origin + "/_i/private.js",
+    before,
+  }: {
+    origin?: string;
+    site?: string;
+    paths?: string;
+    src?: string;
+    before?: (win: Window) => void;
+  } = {}) {
+    const win = new HappyWindow({
+      url: origin + "/join/secret?token=secret#secret",
+    }) as unknown as Window;
+    Object.defineProperty(win.navigator, "webdriver", { value: false });
+    Object.defineProperty(win.document, "referrer", {
+      value: "https://secret.example/",
+    });
+    const beacon = vi.fn(() => true);
+    Object.defineProperty(win.navigator, "sendBeacon", { value: beacon });
+    const messages: Sent[] = [];
+    const fetch = vi.fn(
+      (_url: string, init: RequestInit & { body: string }) => {
+        messages.push(JSON.parse(init.body) as Sent);
+        return Promise.resolve(new Response());
+      },
+    );
+    Object.defineProperty(win, "fetch", { value: fetch });
+    win.insights = Object.assign(() => undefined, {
+      q: [["secret"]] as [string][],
+    });
+    before?.(win);
+    const script = win.document.createElement("script");
+    script.src = src;
+    script.dataset.site = site;
+    script.dataset.paths = paths;
+    start(win, script, "private");
+    return { win, messages, fetch, beacon };
+  }
+
+  it("uses static labels for views, previous engagement and automatic clicks only", () => {
+    const { win, messages, fetch, beacon } = visit();
+    vi.advanceTimersByTime(3000);
+    win.history.pushState(null, "", "/dashboard/sites/secret/edit?secret");
+    win.insights?.("secret", { secret: true });
+    win.document.body.innerHTML =
+      '<a href="https://secret.example/" data-insights-event="secret">go</a><a href="/secret.pdf">download</a>';
+    for (const link of win.document.querySelectorAll("a")) {
+      link.addEventListener("click", (e) => {
+        e.preventDefault();
+      });
+      link.click();
+    }
+    for (const path of ["/privacy/?secret", "/joiner/secret", "/secret", "/"])
+      win.history.pushState(null, "", path);
+    expect(messages.map((m) => [m.t, m.u, m.n])).toEqual([
+      ["pageview", "https://pasteit.live/join/*", undefined],
+      ["engagement", "https://pasteit.live/join/*", undefined],
+      ["pageview", "https://pasteit.live/dashboard/sites/*", undefined],
+      ["event", "https://pasteit.live/dashboard/sites/*", "outbound"],
+      ["event", "https://pasteit.live/dashboard/sites/*", "download"],
+      ["pageview", "https://pasteit.live/privacy", undefined],
+      ["pageview", "https://pasteit.live/other", undefined],
+      ["pageview", "https://pasteit.live/other", undefined],
+      ["pageview", "https://pasteit.live/", undefined],
+    ]);
+    expect(messages[1]).toMatchObject({ e: 3000, pv: messages[0]?.pv });
+    expect(JSON.stringify(messages)).not.toContain("secret");
+    expect(beacon).not.toHaveBeenCalled();
+    for (const [url, init] of fetch.mock.calls) {
+      expect(url).toBe("https://www.pasteit.live/_i/e");
+      expect(init).toMatchObject({
+        method: "POST",
+        credentials: "omit",
+        keepalive: true,
+        referrerPolicy: "strict-origin",
+      });
+      expect(JSON.parse(init.body)).not.toHaveProperty("p");
+      expect(JSON.parse(init.body)).not.toHaveProperty("r");
+    }
+  });
+
+  it.each(["suuuperxo.zg0ul.com", "pasteit.live"])("accepts %s", (site) => {
+    const { messages } = visit({ site, origin: "https://" + site });
+    expect(messages).toMatchObject([
+      { s: site, u: "https://" + site + "/join/*" },
+    ]);
+  });
+
+  it.each([
+    { origin: "https://customer.pasteit.live" },
+    { origin: "https://pasteit.live.example" },
+    { origin: "http://pasteit.live" },
+    { origin: "https://pasteit.live:8000" },
+    { site: "suuuperxo.zg0ul.com" },
+    { paths: "" },
+    { paths: "/ /join/*/secret" },
+    { src: "https://other.example/_i/private.js" },
+    {
+      before: (win: Window) =>
+        Object.defineProperty(win.navigator, "doNotTrack", { value: "1" }),
+    },
+    {
+      before: (win: Window) =>
+        Object.defineProperty(win.navigator, "globalPrivacyControl", {
+          value: true,
+        }),
+    },
+    {
+      before: (win: Window) => {
+        win.localStorage.setItem("insights:ignore", "1");
+      },
+    },
+    {
+      before: (win: Window) =>
+        Object.defineProperty(win, "localStorage", {
+          get() {
+            throw new Error("blocked");
+          },
+        }),
+    },
+  ])("fails closed for %o", (options) => {
+    const { fetch, beacon } = visit(options);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(beacon).not.toHaveBeenCalled();
+  });
+});

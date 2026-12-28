@@ -1,8 +1,8 @@
-// Browser script served at /_i/s.js. Kept dependency-free and small.
+// Shared browser tracker. The /_i/private.js entry point restricts URLs and events.
 //
 // <script defer src="/_i/s.js" data-site="example.com"></script>
 //
-// Sends three kinds of events to /_i/e (next to the script):
+// The standard /_i/s.js entry point sends three kinds of events to /_i/e:
 //   pageview    every page opened, including client-side navigations
 //   engagement  milliseconds the page was on screen and in use, sent as deltas
 //   event       named actions: outbound links, downloads, data-insights-event
@@ -44,22 +44,53 @@ const TICK_MS = 1_000;
 const IGNORE_KEY = "insights:ignore";
 const DOWNLOAD = /\.(pdf|zip|dmg|exe|apk|ipa|csv|xlsx?|docx?|pptx?|mp4|mp3)$/i;
 
+function privatePaths(site: string, script: HTMLScriptElement, origin: string) {
+  const allowed =
+    (site === "suuuperxo.zg0ul.com" &&
+      origin === "https://suuuperxo.zg0ul.com") ||
+    (site === "pasteit.live" &&
+      (origin === "https://pasteit.live" ||
+        origin === "https://www.pasteit.live"));
+  if (!allowed || script.src !== origin + "/_i/private.js") return;
+  const paths = script.dataset.paths?.trim().split(/\s+/);
+  if (
+    !paths?.every(
+      (p) => p === "/" || /^(?:\/[a-zA-Z0-9_-]+)+(?:\/\*)?$/.test(p),
+    )
+  )
+    return;
+  return paths;
+}
+
+function label(paths: string[], pathname: string) {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (paths.includes(path)) return path;
+  return (
+    paths.find((p) => p.endsWith("/*") && path.startsWith(p.slice(0, -1))) ??
+    "/other"
+  );
+}
+
 export function start(
   win: Window = window,
   script = win.document.currentScript as HTMLScriptElement | null,
+  mode: "standard" | "private" = "standard",
 ): void {
   const doc = win.document;
   const nav = win.navigator;
   const loc = win.location;
   const site = script?.dataset.site;
   if (!script || !site) return;
+  const paths =
+    mode === "private" ? privatePaths(site, script, loc.origin) : undefined;
+  if (mode === "private" && !paths) return;
   const endpoint = new URL("e", script.src).href;
 
   const pending = win.insights?.q ?? [];
   const noop: InsightsFn = () => undefined;
 
   if (
-    optedOut(win) ||
+    optedOut(win, mode) ||
     nav.globalPrivacyControl === true ||
     nav.doNotTrack === "1" ||
     nav.webdriver
@@ -79,17 +110,27 @@ export function start(
 
   const send = (body: Payload) => {
     const data = JSON.stringify(body);
-    try {
-      if (nav.sendBeacon(endpoint, new Blob([data], { type: "text/plain" })))
-        return;
-    } catch {
-      // fall through to fetch
+    // Beacon cannot omit cookies or enforce an origin-only Referer.
+    if (!paths) {
+      try {
+        if (nav.sendBeacon(endpoint, new Blob([data], { type: "text/plain" })))
+          return;
+      } catch {
+        // fall through to fetch
+      }
     }
     void win
       .fetch(endpoint, {
         method: "POST",
         body: data,
         keepalive: true,
+        ...(paths
+          ? ({
+              credentials: "omit",
+              referrerPolicy: "strict-origin",
+              mode: "same-origin",
+            } as const)
+          : {}),
         headers: { "content-type": "text/plain" },
       })
       .catch(() => undefined);
@@ -115,16 +156,16 @@ export function start(
     if (loc.pathname === path) return;
     flushEngagement();
     path = loc.pathname;
-    href = loc.href;
+    href = paths ? "https://" + site + label(paths, path) : loc.href;
     pv = id();
     engagedMs = 0;
     lastActivity = lastTick = Date.now();
     send({
       s: site,
       t: "pageview",
-      u: loc.href,
+      u: href,
       pv,
-      r: referrer,
+      ...(paths ? {} : { r: referrer }),
       w: win.screen.width,
     });
   };
@@ -134,10 +175,10 @@ export function start(
     send({
       s: site,
       t: "event",
-      u: loc.href,
+      u: paths ? href : loc.href,
       pv,
       n: name,
-      ...(props ? { p: props } : {}),
+      ...(!paths && props ? { p: props } : {}),
     });
   };
 
@@ -181,7 +222,7 @@ export function start(
       const target = event.target as Element | null;
       const named = target?.closest<HTMLElement>("[data-insights-event]");
       const eventName = named?.dataset.insightsEvent;
-      if (eventName) track(eventName);
+      if (!paths && eventName) track(eventName);
 
       const link = target?.closest("a");
       if (!link?.href) return;
@@ -203,12 +244,14 @@ export function start(
     { capture: true },
   );
 
-  win.insights = track;
+  win.insights = paths ? noop : track;
   pageview(doc.referrer);
-  for (const [name, props] of pending) track(name, props);
+  if (!paths) {
+    for (const [name, props] of pending) track(name, props);
+  }
 }
 
-function optedOut(win: Window): boolean {
+function optedOut(win: Window, mode: "private" | "standard"): boolean {
   try {
     const flag = new URLSearchParams(win.location.search).get(
       "insights-ignore",
@@ -217,7 +260,7 @@ function optedOut(win: Window): boolean {
     if (flag === "0") win.localStorage.removeItem(IGNORE_KEY);
     return win.localStorage.getItem(IGNORE_KEY) === "1";
   } catch {
-    return false;
+    return mode === "private";
   }
 }
 

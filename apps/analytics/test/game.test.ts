@@ -39,6 +39,7 @@ describe.skipIf(!url)("private game reports", () => {
     country: () => undefined,
     trustCloudflare: false,
     trackerScript: "",
+    privateTrackerScript: "",
     socketAddress: () => undefined,
     ready: async () => true,
     stats: { sql, sites },
