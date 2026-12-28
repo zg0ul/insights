@@ -1,5 +1,7 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { gameIds, productionGame, type GameId } from "../app-data/games.ts";
+import { hasField } from "../app-data/event.ts";
 import { requestDeletionById } from "../deletions.ts";
 import {
   gameSummary,
@@ -97,9 +99,9 @@ export function statsRoutes(
     );
     const apps = [
       {
-        id: "suuuperxo",
+        id: productionGame,
         name: "suuuperXO",
-        ...(await gameSummary(sql, range)),
+        ...(await gameSummary(sql, productionGame, range)),
       },
     ];
     return c.json({ ...range, sites: rows, apps }, 200, {
@@ -114,11 +116,18 @@ export function statsRoutes(
     return c.json({ site, ...(await history(sql, site)) });
   });
 
-  app.route("/apps/suuuperxo", gameRoutes(sql, now, deletionEnabled));
+  for (const appId of gameIds) {
+    app.route(`/apps/${appId}`, gameRoutes(sql, appId, now, deletionEnabled));
+  }
   return app;
 }
 
-function gameRoutes(sql: Sql, now: () => Date, deletionEnabled: boolean) {
+function gameRoutes(
+  sql: Sql,
+  appId: GameId,
+  now: () => Date,
+  deletionEnabled: boolean,
+) {
   const app = new Hono();
   // Database errors may include parameters. Keep them out of logs and responses.
   app.onError((_error, c) => c.json({ error: "game data unavailable" }, 503));
@@ -144,6 +153,7 @@ function gameRoutes(sql: Sql, now: () => Date, deletionEnabled: boolean) {
       (tx) =>
         gameReport(
           tx,
+          appId,
           period,
           tz,
           {
@@ -160,13 +170,13 @@ function gameRoutes(sql: Sql, now: () => Date, deletionEnabled: boolean) {
     const period = parseRange(c);
     if ("error" in period) return c.json(period, 400);
     const { event = "", property = "" } = c.req.query();
-    if (!/^[a-z_]{1,40}$/.test(event) || !properties.has(property))
+    if (!hasField(event, property) || !properties.has(property))
       return c.json({ error: "invalid event or property" }, 400);
-    const [app] = await sql`select copied_until from apps where id='suuuperxo'`;
+    const [app] = await sql`select copied_until from apps where id=${appId}`;
     if (!app?.copied_until) return c.json({ connected: false });
     return c.json({
       connected: true,
-      counts: await eventCounts(sql, period, event, property),
+      counts: await eventCounts(sql, appId, period, event, property),
     });
   });
   const player = "/players/:id";
@@ -182,16 +192,18 @@ function gameRoutes(sql: Sql, now: () => Date, deletionEnabled: boolean) {
       return c.json({ error: "invalid offset" }, 400);
     const data = await sql.begin(
       "isolation level repeatable read read only",
-      (tx) => playerDetail(tx, c.req.param("id"), Number(offset), now()),
+      (tx) => playerDetail(tx, appId, c.req.param("id"), Number(offset), now()),
     );
     return data ? c.json(data) : c.notFound();
   });
+  if (appId !== productionGame) return app;
+
   app.post("/players/:id/exclude", bodyLimit({ maxSize: 1024 }), async (c) => {
     const input = await c.req.json<{ excluded?: unknown }>().catch(() => null);
     if (typeof input?.excluded !== "boolean")
       return c.json({ error: "expected excluded boolean" }, 400);
     const result =
-      await sql`update devices set excluded=${input.excluded} where app='suuuperxo' and id=${c.req.param("id")}`;
+      await sql`update devices set excluded=${input.excluded} where app=${appId} and id=${c.req.param("id")}`;
     return result.count ? c.body(null, 204) : c.notFound();
   });
   app.delete(player, async (c) => {

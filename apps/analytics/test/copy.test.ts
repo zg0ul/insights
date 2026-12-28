@@ -11,6 +11,13 @@ import { copyEvents } from "../src/app-data/copy.ts";
 
 const posthog = { host: "https://example.test", projectId: "7", key: "export" };
 const device = "a".repeat(32);
+const match = {
+  match_id: "game1",
+  opponent: "bot",
+  match_type: "casual",
+  variant: "classic",
+  time_control: "untimed",
+};
 const first = new Date("2026-12-27T12:00:00Z");
 const later = new Date("2026-12-27T13:00:00Z");
 function event(
@@ -84,27 +91,50 @@ function fake(files: string[]) {
 it("rejects device codes smuggled into reportable fields", () => {
   expect(translate(event("a", { account: "guest-" + device }))).toBeNull();
   expect(translate(event("b", { items: [device] }))).toBeNull();
-  expect(translate(event("c", { match_id: device }, "match_start"))).toBeNull();
+  expect(
+    translate(
+      event("c", { ...match, rematch: false, match_id: device }, "match_start"),
+    ),
+  ).toBeNull();
 });
-it("stores boolean game flags as 0 or 1", () => {
-  const row = event(
-    "bool",
-    {
-      rematch: false,
-      today: true,
-      hinted: false,
-      accept: true,
-      restored: false,
-    },
-    "match_start",
-  );
-  expect(translate(row)?.properties).toMatchObject({
-    rematch: 0,
-    today: 1,
-    hinted: 0,
-    accept: 1,
-    restored: 0,
-  });
+it("stores only catalogued fields and normalizes game flags", () => {
+  expect(
+    translate(
+      event("a", { ...match, rematch: false, restored: true }, "match_start"),
+    )?.properties,
+  ).toEqual({ ...match, rematch: 0 });
+  expect(
+    translate(
+      event("b", { today: true, hinted: false, win_in: 3 }, "puzzle_solved"),
+    )?.properties,
+  ).toEqual({ today: 1, hinted: 0, win_in: 3 });
+  expect(
+    translate(event("c", { ...match, accept: true }, "rematch_vote"))
+      ?.properties,
+  ).toMatchObject({ accept: 1 });
+  expect(
+    translate(event("d", { restored: false }, "restore_completed"))?.properties,
+  ).toEqual({ restored: 0 });
+});
+it("rejects unknown events, types, enum values and missing required fields", () => {
+  expect(translate(event("e", {}, "app_opne"))).toBeNull();
+  expect(
+    translate(event("e", { ...match, rematch: 1 }, "match_start")),
+  ).toBeNull();
+  expect(
+    translate(event("e", { ...match, variant: "bogus" }, "match_first_move")),
+  ).toBeNull();
+  expect(
+    translate(event("e", { ...match, outcome: "win" }, "match_end")),
+  ).toBeNull();
+});
+it("keeps the win if a phone clock change makes the optional duration negative", () => {
+  const result = { ...match, outcome: "win", moves: 31, reason: "board_win" };
+  expect(
+    translate(
+      event("won", { ...result, duration_s: -5, difficulty: 42 }, "match_end"),
+    )?.properties,
+  ).toEqual(result);
 });
 it("normalizes timestamps without losing the order of events within a millisecond", () => {
   const row = {
@@ -149,7 +179,7 @@ describe.skipIf(!url)("app copy", () => {
         { copied_until: string | null }[]
       >`select copied_until from apps where id='suuuperxo'`
     )[0]?.copied_until;
-  it("translates only production data, deduplicates overlap and keeps late progress out of current state", async () => {
+  it("ignores unrelated apps, deduplicates overlap and keeps late progress out of current state", async () => {
     const old = {
       ...event("old", {
         install: "c".repeat(32),
@@ -162,7 +192,7 @@ describe.skipIf(!url)("app copy", () => {
     };
     const imported = event(
       "a",
-      { played_at: "2026-02-02T00:00:00Z", match_id: "game1" },
+      { ...match, outcome: "win", played_at: "2026-02-02T00:00:00Z" },
       "match_imported",
     );
     const files = [
@@ -171,7 +201,7 @@ describe.skipIf(!url)("app copy", () => {
         old,
         imported,
         { ...imported, uuid: "b" },
-        event("test", { app: "suuuperxo-dev" }),
+        event("test", { app: "unrelated" }),
       ]
         .map((x) => JSON.stringify(x))
         .join("\n"),
@@ -205,6 +235,45 @@ describe.skipIf(!url)("app copy", () => {
     });
     expect(JSON.stringify(rows)).not.toContain("secret");
   });
+  it("backfills test builds independently and then shares the export without mixing devices", async () => {
+    await sql`update apps set copied_until=${first.toISOString()} where id='suuuperxo'`;
+    const dev = event("same", {
+      app: "suuuperxo-dev",
+      level: 9,
+      account: "test",
+    });
+    const backfill = fake([
+      [event("past"), dev].map((r) => JSON.stringify(r)).join("\n"),
+    ]);
+    await copyEvents(sql, posthog, first, backfill.request);
+    expect(backfill.ranges[0]?.data_interval_start).toBe(
+      "2026-12-26T00:00:00.000Z",
+    );
+    expect(await sql`select app,excluded from devices`).toEqual([
+      { app: "suuuperxo-dev", excluded: false },
+    ]);
+    const next = fake([
+      [event("same"), dev].map((r) => JSON.stringify(r)).join("\n"),
+    ]);
+    await copyEvents(sql, posthog, later, next.request);
+    expect(next.ranges).toHaveLength(1);
+    expect(
+      await sql`select app,excluded,state->'level' as level,best->'level' as peak,account from devices join device_accounts using(app,device) order by app`,
+    ).toEqual([
+      { app: "suuuperxo", excluded: true, level: 1, peak: 1, account: "guest" },
+      {
+        app: "suuuperxo-dev",
+        excluded: false,
+        level: 9,
+        peak: 9,
+        account: "test",
+      },
+    ]);
+    expect(await sql`select * from app_events`).toHaveLength(2);
+    await requestDeletion(sql, device);
+    expect(await sql`select * from devices`).toHaveLength(0);
+    expect(await sql`select * from app_events`).toHaveLength(0);
+  });
   it("skips malformed game properties and continues to the next valid row", async () => {
     const invalid = [
       "0000-01-01T00:00:00Z",
@@ -216,7 +285,7 @@ describe.skipIf(!url)("app copy", () => {
     const rows = invalid.map((played_at, i) =>
       event(
         String(i),
-        { played_at, match_id: "game" + String(i) },
+        { ...match, outcome: "win", played_at, match_id: "game" + String(i) },
         "match_imported",
       ),
     );
@@ -259,8 +328,14 @@ describe.skipIf(!url)("app copy", () => {
           .request,
       );
       expect(await sql`select code from deleted_devices`).toMatchObject([
-        { code: null },
+        { code: device },
       ]);
+      await sendDeletions(
+        sql,
+        posthog,
+        new Date(Date.now() + 3600000),
+        async () => Response.json({}, { status: 202 }),
+      );
       await copyEvents(
         sql,
         posthog,

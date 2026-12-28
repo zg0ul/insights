@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { gameIds, productionGame } from "./app-data/games.ts";
 import type { Sql, Tx } from "./db/client.ts";
 
 /** Where an app's players are, and a key scoped to the operation. */
@@ -35,7 +36,8 @@ export async function requestDeletion(sql: Sql, code: string): Promise<void> {
     await tx`
       insert into deleted_devices (hash, code) values (${hash}, ${code})
       on conflict (hash) do update set code = excluded.code, requested_at = clock_timestamp()`;
-    await tx`delete from devices where app='suuuperxo' and device=${code}`;
+    // Both builds use the same PostHog distinct ID and deletion queue.
+    await tx`delete from devices where app=any(${[...gameIds]}) and device=${code}`;
   });
 }
 
@@ -45,7 +47,7 @@ export async function requestDeletionById(
 ): Promise<boolean> {
   const [row] = await sql<
     { device: string }[]
-  >`select device from devices where app='suuuperxo' and id=${id}`;
+  >`select device from devices where app=${productionGame} and id=${id}`;
   if (!row) return false;
   await requestDeletion(sql, row.device);
   return true;

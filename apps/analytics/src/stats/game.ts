@@ -1,5 +1,7 @@
 import type { Tx } from "../db/client.ts";
 
+import type { GameId } from "../app-data/games.ts";
+
 interface Period {
   from: Date;
   to: Date;
@@ -21,13 +23,13 @@ function during(sql: Tx, period?: Period) {
     : sql`true`;
 }
 
-export async function gameSummary(sql: Tx, period: Period) {
+export async function gameSummary(sql: Tx, appId: GameId, period: Period) {
   const [app] = await sql<
     { updatedAt: string | null }[]
-  >`select to_jsonb(copied_until) as "updatedAt" from apps where id='suuuperxo'`;
+  >`select to_jsonb(copied_until) as "updatedAt" from apps where id=${appId}`;
   if (!app?.updatedAt) return { connected: false as const };
   const [summary] = await sql`
- with players as (select * from devices where app='suuuperxo' and not excluded)
+ with players as (select * from devices where app=${appId} and not excluded)
  select count(*)::int as players,
    count(*) filter(where first_seen >= ${period.from.toISOString()} and first_seen < ${period.to.toISOString()})::int as "newPlayers",
    (select count(*)::int from device_installs join players using(app,device)) as installs,
@@ -39,9 +41,9 @@ export async function gameSummary(sql: Tx, period: Period) {
 
 // Group by device as well as match. A result uploaded later belongs to the
 // period of the first move, even when the result falls outside that period.
-function matches(sql: Tx, id?: string) {
+function matches(sql: Tx, appId: GameId, id?: string) {
   return sql`
- visible as (select * from devices where app='suuuperxo' and ${id ? sql`id=${id}` : sql`not excluded`}),
+ visible as (select * from devices where app=${appId} and ${id ? sql`id=${id}` : sql`not excluded`}),
  events as (select e.* from app_events e join visible using(app,device)),
  offline as (
    select device, properties->>'match_id' as match,
@@ -58,10 +60,16 @@ function matches(sql: Tx, id?: string) {
  )`;
 }
 
-async function matchReport(sql: Tx, now: Date, period?: Period, id?: string) {
+async function matchReport(
+  sql: Tx,
+  appId: GameId,
+  now: Date,
+  period?: Period,
+  id?: string,
+) {
   const cutoff = new Date(now.getTime() - 86_400_000).toISOString();
   const [report] = await sql`
- with ${matches(sql, id)},
+ with ${matches(sql, appId, id)},
  played as (select * from offline where ${during(sql, period)}),
  totals as (
    select difficulty as label, grouping(difficulty) as overall,
@@ -88,11 +96,11 @@ async function matchReport(sql: Tx, now: Date, period?: Period, id?: string) {
   return report;
 }
 
-async function trend(sql: Tx, period: Period, tz: string) {
+async function trend(sql: Tx, appId: GameId, period: Period, tz: string) {
   const start = period.from.toISOString(),
     end = period.to.toISOString();
   return sql`
- with ${matches(sql)},
+ with ${matches(sql, appId)},
  days as (select generate_series(
    date_trunc('day', ${start}::timestamptz at time zone ${tz}),
    date_trunc('day', (${end}::timestamptz - interval '1 microsecond') at time zone ${tz}),
@@ -120,14 +128,15 @@ function playerColumns(sql: Tx) {
 
 export async function gameReport(
   sql: Tx,
+  appId: GameId,
   period: Period,
   tz: string,
   page: Page,
   now: Date,
 ) {
-  const summary = await gameSummary(sql, period);
+  const summary = await gameSummary(sql, appId, period);
   if (!summary.connected) return summary;
-  const filter = sql`app='suuuperxo' and excluded=${page.excluded} and device like ${page.q + "%"}`;
+  const filter = sql`app=${appId} and excluded=${page.excluded} and device like ${page.q + "%"}`;
   const devices =
     await sql`select ${playerColumns(sql)} from devices d where ${filter} order by last_seen desc,id limit ${PAGE_SIZE} offset ${page.offset}`;
   // Excluded devices still consume event quota. Use receipt time so a
@@ -138,17 +147,17 @@ export async function gameReport(
   const [counts] =
     await sql`select (select count(*)::int from devices where ${filter}) as "totalDevices",
    count(*)::int as "monthlyEvents" from app_events
-   where app='suuuperxo' and received_at >= ${start.toISOString()} and received_at < ${end.toISOString()}`;
+   where app=${appId} and received_at >= ${start.toISOString()} and received_at < ${end.toISOString()}`;
   const unlocked = (key: string) => sql<Counts[]>`
    select label,count(distinct device)::int as count from devices,
    lateral jsonb_array_elements_text(best->${key}::text) label
-   where app='suuuperxo' and not excluded group by label order by count desc,label`;
+   where app=${appId} and not excluded group by label order by count desc,label`;
   // Never expand an untrusted level into billions of rows. Beyond level
   // 1,000, show milestones actually reported instead of filling gaps.
   const levels = await sql<Counts[]>`
    with peaks as (
      select (best->>'level')::int as level,count(*) as players from devices
-     where app='suuuperxo' and not excluded and (best->>'level')::int>0 group by 1
+     where app=${appId} and not excluded and (best->>'level')::int>0 group by 1
    ), milestones as (
      select generate_series(1,least(max(level),1000)) as level from peaks having count(*)>0
      union all select level from peaks where level>1000
@@ -158,9 +167,9 @@ export async function gameReport(
   return {
     ...summary,
     ...counts,
-    ...(await matchReport(sql, now, period)),
+    ...(await matchReport(sql, appId, now, period)),
     devices,
-    daily: await trend(sql, period, tz),
+    daily: await trend(sql, appId, period, tz),
     levels,
     achievements: await unlocked("achievements"),
     items: await unlocked("items"),
@@ -169,16 +178,17 @@ export async function gameReport(
 
 export async function playerDetail(
   sql: Tx,
+  appId: GameId,
   id: string,
   offset: number,
   now: Date,
 ) {
   const [row] = await sql<
     Record<string, unknown>[]
-  >`select ${playerColumns(sql)},state,best from devices d where app='suuuperxo' and id=${id}`;
+  >`select ${playerColumns(sql)},state,best from devices d where app=${appId} and id=${id}`;
   if (!row) return null;
   const { state, best, ...player } = row;
-  const filter = sql`app='suuuperxo' and id=${id}`;
+  const filter = sql`app=${appId} and id=${id}`;
   const installs =
     await sql`select left(install,8) as code,to_jsonb(i.first_seen) as "firstSeen" from device_installs i join devices using(app,device) where ${filter} order by i.first_seen`;
   const accounts =
@@ -199,7 +209,7 @@ export async function playerDetail(
     accounts,
     ...counts,
     timeline,
-    ...(await matchReport(sql, now, undefined, id)),
+    ...(await matchReport(sql, appId, now, undefined, id)),
   };
 }
 
@@ -236,6 +246,7 @@ export const properties = new Set([
 
 export function eventCounts(
   sql: Tx,
+  appId: GameId,
   period: Period,
   event: string,
   property: string,
@@ -243,7 +254,7 @@ export function eventCounts(
   return sql<
     Counts[]
   >`select properties->>${property}::text as label,count(*)::int as count
- from app_events join devices using(app,device) where app='suuuperxo' and not excluded
+ from app_events join devices using(app,device) where app=${appId} and not excluded
  and name=${event} and ${during(sql, period)} and properties->>${property}::text is not null
  group by 1 order by count desc,label limit 100`;
 }

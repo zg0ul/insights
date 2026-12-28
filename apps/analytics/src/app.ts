@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isbot } from "isbot";
+import { productionGame } from "./app-data/games.ts";
 import { EventType } from "./db/schema.ts";
 import type { EventRow } from "./db/schema.ts";
 import { isDeviceCode } from "./deletions.ts";
@@ -203,6 +204,7 @@ export function createApp(deps: AppDeps) {
     const dashboard = deps.dashboardReadToken
       ? Buffer.from("Bearer " + deps.dashboardReadToken)
       : null;
+    const productionPath = "/api/v1/apps/" + productionGame;
     const websitePaths = new Set([
       "/api/v1/sites",
       "/api/v1/stats",
@@ -218,11 +220,15 @@ export function createApp(deps: AppDeps) {
       const given = Buffer.from(c.req.header("authorization") ?? "");
       const matches = (token: Buffer | null) =>
         given.length === token?.length && timingSafeEqual(given, token);
-      // With a dashboard key configured, the existing portfolio gets only
-      // website reports and aggregate overview. No device-level access.
+      // Preserve legacy production access only. Test players always
+      // require the dedicated dashboard credential.
+      const legacyGame =
+        !dashboard &&
+        (c.req.path === productionPath ||
+          c.req.path.startsWith(productionPath + "/"));
       const authorized = ["GET", "HEAD"].includes(c.req.method)
         ? matches(dashboard) ||
-          ((!dashboard || websitePaths.has(c.req.path)) && matches(read))
+          ((legacyGame || websitePaths.has(c.req.path)) && matches(read))
         : matches(write);
       if (!authorized) {
         return c.json({ error: "unauthorized" }, 401);

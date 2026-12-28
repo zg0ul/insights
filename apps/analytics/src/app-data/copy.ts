@@ -1,7 +1,8 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Sql } from "../db/client.ts";
 import type { PostHogConfig } from "../deletions.ts";
-import { productionRow } from "./event.ts";
+import { gameIds, productionGame, type GameId } from "./games.ts";
+import { parseExportRow } from "./event.ts";
 import { storeEvent } from "./store.ts";
 
 export type CopyConfig = PostHogConfig & { androidPublicFrom?: Date };
@@ -16,26 +17,36 @@ export async function copyEvents(
   now: Date,
   request: typeof fetch = fetch,
 ) {
-  const [app] = await sql<
-    { copied_until: string | null }[]
-  >`select copied_until from apps where id='suuuperxo'`;
-  if (!app) throw new Error("Missing app");
-  let cursor = app.copied_until ? Date.parse(app.copied_until) : START;
-  while (cursor < +now) {
-    const start = Math.max(START, cursor - OVERLAP);
-    const end = Math.min(start + WEEK, +now);
-    for await (const row of exportRows(
-      config,
-      new Date(start),
-      new Date(end),
-      request,
-    )) {
-      const event = productionRow(row);
-      if (event) await storeEvent(sql, event, config.androidPublicFrom);
+  const apps = await sql<{ id: GameId; copied_until: string | null }[]>`
+    select id,copied_until from apps where id=any(${[...gameIds]}) order by id=${productionGame} desc`;
+  if (apps.length !== gameIds.length) throw new Error("Missing app");
+  // Run production first during the one-time test-build backfill. Once
+  // checkpoints agree, one export covers both environments every hour.
+  const groups = new Map<number, GameId[]>();
+  for (const app of apps) {
+    const cursor = app.copied_until ? Date.parse(app.copied_until) : START;
+    const ids = groups.get(cursor) ?? [];
+    ids.push(app.id);
+    groups.set(cursor, ids);
+  }
+  for (const [since, ids] of groups) {
+    let cursor = since;
+    while (cursor < +now) {
+      const start = Math.max(START, cursor - OVERLAP);
+      const end = Math.min(start + WEEK, +now);
+      for await (const row of exportRows(
+        config,
+        new Date(start),
+        new Date(end),
+        request,
+      )) {
+        const event = parseExportRow(row, ids);
+        if (event) await storeEvent(sql, event, config.androidPublicFrom);
+      }
+      // An overlapping run on another instance must never rewind the cursor.
+      await sql`update apps set copied_until=greatest(copied_until,${new Date(end).toISOString()}) where id=any(${ids})`;
+      cursor = end;
     }
-    // An overlapping run on another instance must never rewind the cursor.
-    await sql`update apps set copied_until=greatest(copied_until,${new Date(end).toISOString()}) where id='suuuperxo'`;
-    cursor = end;
   }
 }
 

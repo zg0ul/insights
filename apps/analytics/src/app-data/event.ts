@@ -1,3 +1,5 @@
+import catalog from "./analytics-v1.json" with { type: "json" };
+import { gameIds, type GameId } from "./games.ts";
 import { isDeviceCode } from "../deletions.ts";
 
 const counters = ["level", "xp", "coins", "wins", "puzzles"] as const;
@@ -47,21 +49,6 @@ function count(value: unknown): value is number {
     value <= 2147483647
   );
 }
-function progress(props: Record<string, unknown>) {
-  const result = {} as Progress;
-  for (const key of counters) {
-    const value = props[key];
-    if (!count(value)) return null;
-    result[key] = value;
-  }
-  for (const key of lists) {
-    const value = props[key];
-    if (!Array.isArray(value) || value.length > 1000 || !value.every(text))
-      return null;
-    result[key] = value as string[];
-  }
-  return result;
-}
 export function bestProgress(previous: Progress | null, current: Progress) {
   const best = { ...current };
   if (previous) {
@@ -73,21 +60,74 @@ export function bestProgress(previous: Progress | null, current: Progress) {
   return best;
 }
 
-// Only retain the game's documented fields. In particular, never store a raw
-// export row, person properties or identifiers added by the analytics service.
-const fields =
-  "variant time_control opponent match_type difficulty match_id rematch outcome moves reason duration_s resets boards_won boards_lost accept win_in today hinted achievement level category item source product restored played_at".split(
-    " ",
+export interface EventSpec {
+  required: Record<string, string>;
+  optional?: Record<string, string>;
+}
+const specs = new Map<string, EventSpec>(Object.entries(catalog.events));
+const enums = new Map(Object.entries(catalog.enums));
+
+export function hasField(name: string, key: string) {
+  const spec = specs.get(name);
+  return (
+    !!spec &&
+    (Object.hasOwn(spec.required, key) ||
+      Object.hasOwn(spec.optional ?? {}, key))
   );
-const flags = new Set(["rematch", "today", "hinted", "accept", "restored"]);
+}
+
+function accepts(kind: string, value: unknown) {
+  switch (kind) {
+    case "flag":
+      return typeof value === "boolean";
+    case "count":
+      return count(value);
+    case "text":
+      return !!text(value);
+    case "timestamp":
+      return !!date(value);
+    case "list":
+      return Array.isArray(value) && value.length <= 1000 && value.every(text);
+    default:
+      return typeof value === "string" && enums.get(kind)?.includes(value);
+  }
+}
+
+// Only copy fields declared for this event. PostHog adds other properties,
+// including private device metadata that must never reach reports.
+function catalogProperties(name: string, props: Record<string, unknown>) {
+  const spec = specs.get(name);
+  if (!spec) return null;
+  const result: Record<string, string | number | string[]> = {};
+  for (const [key, kind] of Object.entries({
+    ...spec.required,
+    ...spec.optional,
+  })) {
+    const value = props[key];
+    if (!accepts(kind, value)) {
+      if (Object.hasOwn(spec.required, key)) return null;
+      // A bad optional measurement must not erase the match outcome.
+      continue;
+    }
+    result[key] =
+      typeof value === "boolean"
+        ? Number(value)
+        : (value as string | number | string[]);
+  }
+  return result;
+}
 
 // A phone may keep sending after an email deletion. Recognize its code even
 // when a new game version sends properties we cannot interpret yet.
-export function productionRow(row: unknown) {
+export function parseExportRow(
+  row: unknown,
+  apps: readonly GameId[] = gameIds,
+) {
   if (!record(row) || !record(row.properties))
     throw new Error("Invalid event export");
   const p = row.properties;
-  if (p.app !== "suuuperxo" || !isDeviceCode(p.device)) return null;
+  const app = apps.find((id) => id === p.app);
+  if (!app || !isDeviceCode(p.device)) return null;
   const name = text(row.event),
     uuid = text(row.uuid),
     recorded = date(row.timestamp),
@@ -95,11 +135,16 @@ export function productionRow(row: unknown) {
   if (!name || !uuid || !recorded || !received)
     throw new Error("Invalid event metadata");
   const metadata = { device: p.device, name, uuid, recorded, received };
-  return { device: p.device, received, event: gameEvent(metadata, p) };
+  return {
+    app,
+    device: p.device,
+    received,
+    event: gameEvent(metadata, p),
+  };
 }
 
 export function translate(row: unknown) {
-  return productionRow(row)?.event ?? null;
+  return parseExportRow(row)?.event ?? null;
 }
 
 interface Metadata {
@@ -114,21 +159,14 @@ function gameEvent(
   { device, name, uuid, recorded, received }: Metadata,
   p: Record<string, unknown>,
 ) {
-  if (p.schema !== 1 || !isDeviceCode(p.install)) return null;
-  if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) return null;
+  if (p.schema !== catalog.version || !isDeviceCode(p.install)) return null;
+  const properties = catalogProperties(name, p);
+  if (!properties) return null;
   const imported = name === "match_imported";
-  const happened = imported ? date(p.played_at) : recorded;
-  if (!happened || (imported && !text(p.match_id))) return null;
-  const state = name === "progress" ? progress(p) : null;
-  if (name === "progress" && !state) return null;
-  const properties: Record<string, string | number> = {};
-  for (const key of fields) {
-    const value = p[key];
-    if (typeof value === "boolean" && flags.has(key))
-      properties[key] = Number(value);
-    else if (count(value)) properties[key] = value;
-    else if (text(value)) properties[key] = String(value);
-  }
+  const happened = imported ? date(properties.played_at) : recorded;
+  if (!happened) return null;
+  // The v1 compatibility tests pin all progress counters and lists.
+  const state = name === "progress" ? (properties as Progress) : null;
   const details = {
     name,
     install: p.install,
@@ -144,12 +182,12 @@ function gameEvent(
     language: text(p.$locale),
     country: text(p.$geoip_country_code),
     state,
-    properties: state ?? properties,
+    properties,
   };
   // The full device code authorizes deletion. Never copy it to a field
   // readable by the dashboard, even if the client sent it under another name.
   if (JSON.stringify(details).toLowerCase().includes(device)) return null;
   return { device, ...details };
 }
-export type ProductionRow = NonNullable<ReturnType<typeof productionRow>>;
-export type GameEvent = NonNullable<ProductionRow["event"]>;
+export type ExportRow = NonNullable<ReturnType<typeof parseExportRow>>;
+export type GameEvent = NonNullable<ExportRow["event"]>;
