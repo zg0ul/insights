@@ -100,6 +100,7 @@ const app = createApp({
   },
   stats: { sql, sites: siteRegistry },
   statsToken: config.statsToken,
+  dashboardReadToken: config.dashboardReadToken,
   statsWriteToken: config.statsWriteToken,
   requestDeletion: config.posthog
     ? (code) => requestDeletion(sql, code)

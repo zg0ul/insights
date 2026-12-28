@@ -1,10 +1,24 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.ts";
 import { createApp } from "../src/app.ts";
 import { createDb, migrate } from "../src/db/client.ts";
 import { createRateLimiter } from "../src/ingest/rate-limit.ts";
 import { Metrics } from "../src/metrics.ts";
 import { createSaltStore } from "../src/salts.ts";
 import { createSiteRegistry } from "../src/sites.ts";
+
+it("rejects short and reused dashboard credentials", () => {
+  const env = {
+    DATABASE_URL: "test",
+    STATS_TOKEN: "r".repeat(32),
+    STATS_WRITE_TOKEN: "w".repeat(32),
+  };
+  for (const token of ["short", env.STATS_TOKEN, env.STATS_WRITE_TOKEN]) {
+    expect(() => loadConfig({ ...env, DASHBOARD_READ_TOKEN: token })).toThrow(
+      /DASHBOARD_READ_TOKEN/,
+    );
+  }
+});
 
 const url = process.env.TEST_DATABASE_URL;
 const base = "/api/v1/apps/suuuperxo";
@@ -61,6 +75,27 @@ describe.skipIf(!url)("private game reports", () => {
     expect((await call(path, "DELETE")).status).toBe(401);
     expect((await call(path + "/exclude", "POST")).status).toBe(401);
     expect((await call(path, "GET", "Bearer write")).status).toBe(401);
+  });
+
+  it("gives the standalone dashboard its own read-only credential", async () => {
+    const split = createApp({ ...deps, dashboardReadToken: "dashboard" });
+    const read = (token: string, route: string, method = "GET") =>
+      split.request(route, {
+        method,
+        headers: { authorization: "Bearer " + token },
+      });
+    expect((await read("dashboard", base + "?" + range)).status).toBe(200);
+    expect((await read("dashboard", "/api/v1/overview?" + range)).status).toBe(
+      200,
+    );
+    expect((await read("read", "/api/v1/overview?" + range)).status).toBe(200);
+    expect((await read("read", base + "?" + range)).status).toBe(401);
+    expect((await read("dashboard", path, "DELETE")).status).toBe(401);
+    expect((await read("dashboard", path + "/exclude", "POST")).status).toBe(
+      401,
+    );
+    expect((await read("write", base + "?" + range)).status).toBe(401);
+    expect((await call(undefined, "GET", "Bearer dashboard")).status).toBe(401);
   });
 
   it("distinguishes missing sync from zero players and rejects bad filters", async () => {

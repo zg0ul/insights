@@ -41,6 +41,7 @@ export interface AppDeps {
   stats: StatsApi | undefined;
   statsToken: string | undefined;
   statsWriteToken?: string | undefined;
+  dashboardReadToken?: string | undefined;
   /** Saves an app player's deletion request. Undefined when nothing could carry it out. */
   requestDeletion: ((code: string) => Promise<void>) | undefined;
   now?: () => Date;
@@ -199,15 +200,31 @@ export function createApp(deps: AppDeps) {
 
   if (deps.stats && deps.statsToken) {
     const read = Buffer.from("Bearer " + deps.statsToken);
+    const dashboard = deps.dashboardReadToken
+      ? Buffer.from("Bearer " + deps.dashboardReadToken)
+      : null;
+    const websitePaths = new Set([
+      "/api/v1/sites",
+      "/api/v1/stats",
+      "/api/v1/history",
+      "/api/v1/overview",
+    ]);
     const write =
       deps.statsWriteToken && deps.statsWriteToken !== deps.statsToken
         ? Buffer.from("Bearer " + deps.statsWriteToken)
         : null;
     app.use("/api/v1/*", async (c, next) => {
       c.header("cache-control", "no-store");
-      const token = ["GET", "HEAD"].includes(c.req.method) ? read : write;
       const given = Buffer.from(c.req.header("authorization") ?? "");
-      if (given.length !== token?.length || !timingSafeEqual(given, token)) {
+      const matches = (token: Buffer | null) =>
+        given.length === token?.length && timingSafeEqual(given, token);
+      // With a dashboard key configured, the existing portfolio gets only
+      // website reports and aggregate overview. No device-level access.
+      const authorized = ["GET", "HEAD"].includes(c.req.method)
+        ? matches(dashboard) ||
+          ((!dashboard || websitePaths.has(c.req.path)) && matches(read))
+        : matches(write);
+      if (!authorized) {
         return c.json({ error: "unauthorized" }, 401);
       }
       await next();
