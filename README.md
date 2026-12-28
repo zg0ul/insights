@@ -159,7 +159,9 @@ Excluded devices remain searchable and are omitted from player and gameplay tota
 
 ### Game API
 
-All paths below start with `/api/v1/apps/suuuperxo`. Reads require `Authorization: Bearer $STATS_TOKEN`. Changes require `Authorization: Bearer $STATS_WRITE_TOKEN`. Use the player's dashboard UUID for `:id`. Lists and timelines return up to 50 rows per page.
+For a separate dashboard, set `DASHBOARD_READ_TOKEN` to an independent random token of at least 32 characters. Use this as `INSIGHTS_STATS_TOKEN` in the dashboard. The portfolio can keep using its existing `STATS_TOKEN` for sites, stats, history and the aggregate overview. With separate credentials, only the dashboard reader can fetch individual player reports. Neither reader can make changes.
+
+All paths below start with `/api/v1/apps/suuuperxo`. Reads require `Authorization: Bearer $DASHBOARD_READ_TOKEN` (or `STATS_TOKEN` when the separate reader is unset). Changes require `Authorization: Bearer $STATS_WRITE_TOKEN`. Use the player's dashboard UUID for `:id`. Lists and timelines return up to 50 rows per page.
 
 | Method and suffix                                        | Result                                                                                                                                                                              |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

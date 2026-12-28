@@ -8,6 +8,7 @@ export interface Config {
   /** Bearer token for /api/v1. Unset means the stats API is off. */
   statsToken: string | undefined;
   statsWriteToken: string | undefined;
+  dashboardReadToken: string | undefined;
   copy: CopyConfig | undefined;
   /** Read Cloudflare's client IP and country headers when the request came through Cloudflare. */
   trustCloudflare: boolean;
@@ -37,6 +38,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       "STATS_WRITE_TOKEN requires STATS_TOKEN and must be distinct and at least 32 characters",
     );
   }
+  const dashboardReadToken = env.DASHBOARD_READ_TOKEN || undefined;
+  if (
+    dashboardReadToken &&
+    (!statsToken ||
+      dashboardReadToken.length < 32 ||
+      dashboardReadToken === statsToken ||
+      dashboardReadToken === statsWriteToken)
+  ) {
+    throw new Error(
+      "DASHBOARD_READ_TOKEN requires STATS_TOKEN and must be distinct and at least 32 characters",
+    );
+  }
   const deletion = posthog(env);
   const key = env.POSTHOG_EXPORT_KEY;
   if (key && !deletion)
@@ -47,6 +60,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (androidPublicFrom && !Number.isFinite(+androidPublicFrom))
     throw new Error("Invalid ANDROID_PUBLIC_FROM");
   return {
+    dashboardReadToken,
     statsWriteToken,
     copy: key && deletion ? { ...deletion, key, androidPublicFrom } : undefined,
     port: int(env.PORT, 8790),
