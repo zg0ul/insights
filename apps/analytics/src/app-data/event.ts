@@ -13,12 +13,13 @@ export interface Product {
   streams: readonly Stream[];
   legacySchema?: number;
   catalogs: readonly ReturnType<typeof compileCatalog>[];
-  // Products may supply a historical timestamp and a stable deduplication key.
+  // Overlapping exports can repeat identity and exclude. Keep both pure.
   identity?: (
     name: string,
     properties: AppEvent["properties"],
   ) => { id: string; happened: string } | undefined;
   exclude?: (environment: Stream["environment"], event: AppEvent) => boolean;
+  // Runs after deduplication. Write through tx so failures can be retried.
   afterInsert?: (tx: Tx, stream: string, event: AppEvent) => Promise<void>;
 }
 

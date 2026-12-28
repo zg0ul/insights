@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { createDb, migrate } from "../src/db/client.ts";
 import {
@@ -241,6 +249,21 @@ describe.skipIf(!url)("app copy", () => {
       happened_at: expect.stringContaining("2026-02-02") as unknown,
     });
     expect(JSON.stringify(rows)).not.toContain("secret");
+  });
+  it("replays identity and exclusion checks without repeating a committed product update", async () => {
+    const products = registeredProducts();
+    const game = products[0];
+    if (!game) throw new Error("Missing product");
+    const identity = vi.spyOn(game, "identity");
+    const exclude = vi.spyOn(game, "exclude");
+    const afterInsert = vi.spyOn(game, "afterInsert");
+    const { request } = fake([JSON.stringify(event("overlap"))]);
+    for (const until of [first, later]) {
+      await copyEvents(sql, { ...posthog, products }, until, request);
+    }
+    expect(identity).toHaveBeenCalledTimes(2);
+    expect(exclude).toHaveBeenCalledTimes(2);
+    expect(afterInsert).toHaveBeenCalledTimes(1);
   });
   it("rolls back a failed product update with its event and retries once", async () => {
     const { request } = fake([JSON.stringify(event("retry"))]);

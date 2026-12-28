@@ -145,7 +145,7 @@ Each environment has its own checkpoint and player records. Existing player IDs 
 
 ### Product modules
 
-The shared [importer](apps/analytics/src/app-data/) reads PostHog exports, checks each envelope and catalog, handles retries and persists approved fields. The [suuuperXO module](apps/analytics/src/products/suuuperxo/) owns its contracts, imported match IDs and dates, progress snapshots, Android tester policy and report queries. Product hooks run in the same transaction as the event insert, once per distinct event.
+The shared [importer](apps/analytics/src/app-data/) reads PostHog exports, checks each envelope and catalog, handles retries and persists approved fields. The [suuuperXO module](apps/analytics/src/products/suuuperxo/) owns its contracts, imported match IDs and dates, progress snapshots, Android tester policy and report queries. The importer calls `identity` during parsing and `exclude` before checking for duplicates. Both can run again when export intervals overlap, so keep them free of side effects. Only a new event triggers `afterInsert`. Use its transaction for progress updates so a failure rolls back both the event and its updates. A retry can then run `afterInsert` again.
 
 Register a new product in [products/index.ts](apps/analytics/src/products/index.ts), supply its catalogs and reports, and seed one `apps` row per environment by migration. The unique pair `(product, environment)` identifies an event stream. Its internal key keeps existing device, event and checkpoint references intact. The importer verifies this mapping before copying. The tests use an unrelated reading app to verify isolation without deploying a second product.
 
