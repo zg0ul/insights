@@ -5,7 +5,7 @@
 
 Insights counts website visitors without cookies and reports suuuperXO activity by device. Both reports read from a private Postgres database. The [game copy](#suuuperxo) is optional.
 
-- **One service for every site.** A 1.3 KB script (gzipped) goes on each page and reports to `/_i` on the site's own domain, so there are no third-party requests. Adding a site takes one script tag.
+- **One service for every site.** A 1.6 KB script (gzipped) goes on each page and reports to `/_i` on the site's own domain, so there are no third-party requests. Adding a site takes one script tag.
 - **Honest numbers.** Visitors, visits, bounces and time on screen are defined below and covered by tests against a real Postgres.
 - **Cheap to run.** One Node process and one Postgres database. Raw website events are kept for 24 months and daily totals forever. Game history stays until deletion.
 
@@ -25,15 +25,15 @@ Insights counts website visitors without cookies and reports suuuperXO activity 
 
 ## What the website script records
 
-| Kind       | When                                                                                               |
-| ---------- | -------------------------------------------------------------------------------------------------- |
-| pageview   | every page opened, including client-side navigations (History API)                                 |
-| engagement | time the page was visible and in use, sent when the page is hidden or left                         |
-| event      | outbound links, file downloads, `data-insights-event="name"` clicks, `insights("name", { props })` |
+| Kind       | When                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------- |
+| pageview   | every page opened, including client-side navigations (History API)                                       |
+| engagement | time the page was visible and in use, and how far down it was read, sent when the page is hidden or left |
+| event      | outbound links, file downloads, `data-insights-event="name"` clicks, `insights("name", { props })`       |
 
 What is stored for each event:
 
-- **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
+- **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, region, city, language, device class, browser, OS and the furthest point reached on the page.
 - **Not kept:** IP addresses, full user-agent strings, cookies, and anything stored in the browser.
 
 ## Website definitions
@@ -44,6 +44,7 @@ What is stored for each event:
 | Visit          | One visitor's pageviews with no gap longer than 30 minutes                                                                                                                                                                               |
 | Bounce         | A visit with one pageview and under 10 seconds on screen                                                                                                                                                                                 |
 | Source         | Where a visit came from: its campaign tag (`utm_source`, `ref`) if it has one, otherwise the referring site. Well-known places are grouped under one name, so `utm_source=linkedin`, `linkedin.com` and `lnkd.in` all count as LinkedIn. |
+| Reading depth  | The furthest point of the page that was on screen, as a percent of its height. Checked once a second and reported as a median.                                                                                                           |
 | Time on screen | Time the tab was visible and in use. It stops counting after 2 minutes with no input. Reported as a median, because one forgotten tab skews an average.                                                                                  |
 
 Known limits:
@@ -103,6 +104,9 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 <script defer src="/_i/s.js" data-site="example.com"></script>
 ```
 
+4. To record **every click**, add `data-clicks` to the script tag. Each link and button then sends its visible label (80 characters at most) and where it leads. Outbound links also keep the path on the other site. Leave it off where a label or an outside address can be private, such as a list of someone's files. Text a visitor types is never read, a `mailto:` or `tel:` link keeps only its kind, and a link to a masked page is masked too.
+5. For **regions and cities**, the site has to be behind Cloudflare. In its dashboard open Rules → Settings → Managed Transforms and turn on **Add visitor location headers**. Without it, only countries are recorded. A city is an estimate from the IP address, and a VPN shows the VPN's city.
+
 To call it before the script has loaded:
 
 ```html
@@ -119,12 +123,12 @@ To call it before the script has loaded:
 
 `Authorization: Bearer $STATS_TOKEN`
 
-| Endpoint                                | Returns                                                                                                                                                                                                                                                                                                                            |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                                                                                                                                                               |
-| `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, countries, devices, browsers, OS, events and event properties. `since` is the oldest pageview kept, and `previousComplete` says whether the whole previous period has data, so a comparison is fair. |
-| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete`, plus an `apps` array with game summaries                                                                                                                                                                                                                    |
-| `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                    |
+| Endpoint                                | Returns                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                                                                                                                                                                                                     |
+| `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, campaigns, countries, cities, languages, devices, browsers, OS, clicks, events and event properties. `since` is the oldest pageview kept, and `previousComplete` says whether the whole previous period has data, so a comparison is fair. |
+| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete`, plus an `apps` array with game summaries                                                                                                                                                                                                                                                          |
+| `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                                                          |
 
 ## suuuperXO
 

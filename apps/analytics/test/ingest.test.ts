@@ -87,6 +87,32 @@ describe("payload", () => {
     });
   });
 
+  it("keeps the language without its region, and how far a page was read", () => {
+    const language = (l: unknown) => {
+      const parsed = parsePayload({ ...base, t: "pageview", l });
+      return parsed?.type === "pageview" ? parsed.language : "rejected";
+    };
+    expect(["ar-JO", "EN", "x", "<b>", 5].map(language)).toEqual([
+      "ar",
+      "en",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const depth = (d: unknown) => {
+      const parsed = parsePayload({ ...base, t: "engagement", e: 1, d });
+      return parsed?.type === "engagement" ? parsed.scrollDepth : "rejected";
+    };
+    expect([0, 100, 101, -1, 5.5, "9"].map(depth)).toEqual([
+      0,
+      100,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it.each([
     ["no site", { ...base, s: "", t: "pageview" }],
     ["bad pageview id", { ...base, pv: "x", t: "pageview" }],
@@ -283,6 +309,25 @@ describe("client IP", () => {
     });
     expect(clientInfo(forged, undefined, true).ip).toBe("203.0.113.9");
     expect(isCloudflare("2606:4700::1")).toBe(true);
+  });
+
+  it("reads the city and region, only when Cloudflare sent them", () => {
+    // Header values arrive as bytes, one character each.
+    const bytes = (text: string) => Buffer.from(text).toString("latin1");
+    const h = (peer: string) =>
+      headers({
+        "x-forwarded-for": peer,
+        "cf-connecting-ip": "203.0.113.5",
+        "cf-ipcountry": "CH",
+        "cf-ipcity": bytes("Z\u00fcrich"),
+        "cf-region": "Zurich",
+      });
+    expect(clientInfo(h("172.70.1.1"), undefined, true)).toMatchObject({
+      city: "Z\u00fcrich",
+      region: "Zurich",
+    });
+    const forged = clientInfo(h("203.0.113.9"), undefined, true);
+    expect([forged.city, forged.region]).toEqual([undefined, undefined]);
   });
 
   it("ignores Cloudflare's unknown and Tor countries", () => {

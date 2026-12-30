@@ -11,6 +11,7 @@ import {
   browser,
   campaign,
   cleanPath,
+  cleanTarget,
   device,
   os,
   referrerHost,
@@ -138,15 +139,19 @@ export function createApp(deps: AppDeps) {
           utmMedium: utm.medium,
           utmCampaign: utm.campaign,
           country: client.country ?? deps.country(client.ip),
+          region: client.region,
+          city: client.city,
+          language: payload.language,
           device: device(payload.screenWidth, userAgent),
           browser: browser(userAgent),
           os: os(userAgent),
         });
       } else if (payload.type === "engagement") {
         row.engagedMs = payload.engagedMs;
+        row.scrollDepth = payload.scrollDepth;
       } else {
         row.name = payload.name;
-        row.props = payload.props;
+        row.props = cleanTarget(payload.props, payload.url, site.pathMasks);
       }
 
       deps.push(row);

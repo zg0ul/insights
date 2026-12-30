@@ -1,3 +1,5 @@
+import type { Props } from "./payload.ts";
+
 // Turns a URL, referrer and browser string into the few fields we keep.
 // Query strings and fragments are never stored: they can hold tokens or
 // personal data (PasteIt links, password resets).
@@ -17,6 +19,21 @@ export function cleanPath(url: URL, masks: readonly string[] = []): string {
   const path = `/${parts.join("/")}`;
   const mask = masks.find((m) => startsWithMask(path, m));
   return (mask ?? path).slice(0, 500);
+}
+
+/**
+ * Where a clicked link leads, for storing. A path on the site gets the same
+ * masks as the pages themselves, so a private address isn't kept through a
+ * link to it.
+ */
+export function cleanTarget(
+  props: Props | undefined,
+  page: URL,
+  masks: readonly string[],
+): Props | undefined {
+  const to = props?.to;
+  if (typeof to !== "string" || !to.startsWith("/")) return props;
+  return { ...props, to: cleanPath(new URL(page.origin + to), masks) };
 }
 
 /** One path segment decoded; left as it is when it has a broken escape. */
