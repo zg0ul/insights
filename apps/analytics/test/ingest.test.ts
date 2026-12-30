@@ -385,6 +385,22 @@ describe("visitor code", () => {
     ).not.toBe(a);
   });
 
+  it("ignores the half of an IPv6 address that devices keep changing", () => {
+    const code = (ip: string) => visitorCode("salt", "a.com", ip, "Chrome");
+    const home = code("2001:db8:1:2:aaaa:bbbb:cccc:dddd");
+    for (const ip of [
+      "2001:db8:1:2:1111:2222:3333:4444",
+      "2001:0DB8:0001:0002::1",
+      "2001:db8:1:2::",
+      "2001:db8:1:2::1%eth0",
+    ])
+      expect(code(ip)).toBe(home);
+    expect(code("2001:db8:1:3:aaaa:bbbb:cccc:dddd")).not.toBe(home);
+    expect(code("2001:db8::1")).toBe(code("2001:db8:0:0:9::"));
+    expect(code("::1")).toBe(code("::2"));
+    expect(code("203.0.113.1")).not.toBe(code("203.0.113.2"));
+  });
+
   it("uses UTC months", () => {
     expect(monthKey(new Date("2026-12-31T23:59:59Z"))).toBe("2026-12-01");
     expect(monthKey(new Date("2027-01-01T00:00:00Z"))).toBe("2027-01-01");

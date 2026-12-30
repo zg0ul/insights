@@ -38,19 +38,20 @@ What is stored for each event:
 
 ## Website definitions
 
-| Number         | Meaning                                                                                                                                                                                                                                  |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Visitor        | A code made from `sha256(monthly secret, site, IP, user agent)`. The same person on the same site in the same UTC month gets the same code. The secret is deleted when the month ends, after which nobody can link a code back to an IP. |
-| Visit          | One visitor's pageviews with no gap longer than 30 minutes                                                                                                                                                                               |
-| Bounce         | A visit with one pageview and under 10 seconds on screen                                                                                                                                                                                 |
-| Source         | Where a visit came from: its campaign tag (`utm_source`, `ref`) if it has one, otherwise the referring site. Well-known places are grouped under one name, so `utm_source=linkedin`, `linkedin.com` and `lnkd.in` all count as LinkedIn. |
-| Reading depth  | The furthest point of the page that was on screen, as a percent of its height. Checked once a second and reported as a median.                                                                                                           |
-| Time on screen | Time the tab was visible and in use. It stops counting after 2 minutes with no input. Reported as a median, because one forgotten tab skews an average.                                                                                  |
+| Number         | Meaning                                                                                                                                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Visitor        | A code made from `sha256(monthly secret, site, IP, user agent)`, with only the network half (/64) of an IPv6 address, because devices keep changing the rest. The same person on the same site in the same UTC month gets the same code. The secret is deleted when the month ends, after which nobody can link a code back to an IP. |
+| Visit          | One visitor's pageviews with no gap longer than 30 minutes                                                                                                                                                                                                                                                                            |
+| Bounce         | A visit with one pageview and under 10 seconds on screen                                                                                                                                                                                                                                                                              |
+| Source         | Where a visit came from: its campaign tag (`utm_source`, `ref`) if it has one, otherwise the referring site. Well-known places are grouped under one name, so `utm_source=linkedin`, `linkedin.com` and `lnkd.in` all count as LinkedIn.                                                                                              |
+| Reading depth  | The furthest point of the page that was on screen, as a percent of its height. Checked once a second and reported as a median.                                                                                                                                                                                                        |
+| Time on screen | Time the tab was visible and in use. It stops counting after 2 minutes with no input. Reported as a median, because one forgotten tab skews an average.                                                                                                                                                                               |
 
 Known limits:
 
 - **Several devices:** one person on two devices counts as two.
-- **IP changes:** a visitor whose IP changes mid-month counts again.
+- **IP changes:** a visitor whose IP changes mid-month counts again, for example when moving from Wi-Fi to mobile data.
+- **Same browser, same network:** two people with identical browser versions behind one IPv4 address or IPv6 network count as one.
 - **Ranges across months:** codes change every month, so visitors in a range that spans two months are counted once per month.
 
 ## Website privacy
