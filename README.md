@@ -95,7 +95,7 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 ## Adding a site
 
 1. Register it: `pnpm --filter @insights/analytics site add example.com "Example" example.com www.example.com`
-   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks. A mask covers the page's path only: campaign tags, a referrer's host, and event names and properties are saved as sent, so keep private values out of those.
+   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks. A mask covers the page's path and, with `data-clicks`, where a clicked link leads and a download's file name. Everything else is saved as sent: campaign tags, a referrer's host, link labels, other event names and properties, and a download's file name without `data-clicks`. Keep private values out of those.
 
 2. Route `Host(example.com) && PathPrefix(/_i)` to the service in Traefik (Coolify: a label on the analytics container).
 3. Add the script to the site's pages:
@@ -104,7 +104,7 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 <script defer src="/_i/s.js" data-site="example.com"></script>
 ```
 
-4. To record **every click**, add `data-clicks` to the script tag. Each link and button then sends its visible label (80 characters at most) and where it leads. Outbound links also keep the path on the other site. Leave it off where a label or an outside address can be private, such as a list of someone's files. Text a visitor types is never read, a `mailto:` or `tel:` link keeps only its kind, and a link to a masked page is masked too.
+4. To record **every click**, add `data-clicks` to the script tag. Each link and button then sends its visible label (80 characters at most) and where it leads. Outbound links also keep the path on the other site. Leave it off where a label or an outside address can be private, such as a list of someone's files. Text a visitor types is never read, not even inside a clickable card, a `mailto:` or `tel:` link keeps only its kind, and a link to a masked page is masked too.
 5. For **regions and cities**, the site has to be behind Cloudflare. In its dashboard open Rules → Settings → Managed Transforms and turn on **Add visitor location headers**. Without it, only countries are recorded. A city is an estimate from the IP address, and a VPN shows the VPN's city.
 
 To call it before the script has loaded:

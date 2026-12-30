@@ -6,6 +6,7 @@ import {
   browser,
   campaign,
   cleanPath,
+  cleanTarget,
   device,
   os,
   referrerHost,
@@ -179,6 +180,28 @@ describe("enrich", () => {
       expect(() => parseMask(mask)).toThrow("Not a mask");
     },
   );
+
+  it("masks where a click leads, whichever way the address is written", () => {
+    const page = new URL("https://example.com/");
+    const clean = (props: Record<string, string>) =>
+      cleanTarget(props, page, {
+        hosts: ["example.com"],
+        pathMasks: ["/join/*"],
+      });
+    for (const to of [
+      "/join/SECRET",
+      "/a%2F..%2Fjoin/SECRET",
+      "www.example.com/join/SECRET",
+      "https://example.com/join/SECRET",
+    ])
+      expect(clean({ to })).toEqual({ to: "/join/*" });
+    expect(clean({ to: "/join/SECRET.pdf", file: "SECRET.pdf" })).toEqual({
+      to: "/join/*",
+      file: "*",
+    });
+    for (const to of ["other.com/join/room", "mailto:", "not an address"])
+      expect(clean({ to })).toEqual({ to });
+  });
 
   it("keeps outside referrers as a host and drops the site's own", () => {
     const hosts = ["example.com"];

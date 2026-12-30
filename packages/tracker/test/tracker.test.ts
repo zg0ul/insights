@@ -174,7 +174,7 @@ describe("tracker", () => {
     const html = `
       <a id="out" href="https://github.com/zg0ul?token=secret"><i>GitHub</i></a>
       <a id="cv" href="/resume.pdf">CV</a>
-      <a id="inside" href="/projects?token=secret">All   projects</a>
+      <a id="inside" href="/projects?token=secret">All   projects<b aria-hidden="true">02</b></a>
       <a id="mail" href="mailto:me@example.com">Email me</a>
       <button id="icon" aria-label="Open menu"><i>x</i></button>
       <button id="long">${"a".repeat(200)}</button>
@@ -201,7 +201,7 @@ describe("tracker", () => {
         "outbound",
         { host: "github.com", label: "GitHub", to: "github.com/zg0ul" },
       ],
-      ["download", { file: "resume.pdf", label: "CV" }],
+      ["download", { file: "resume.pdf", label: "CV", to: "/resume.pdf" }],
       ["click", { label: "All projects", to: "/projects" }],
       ["click", { label: "Email me", to: "mailto:" }],
       ["click", { label: "Open menu" }],
@@ -213,6 +213,44 @@ describe("tracker", () => {
       ["outbound", { host: "github.com" }],
       ["download", { file: "resume.pdf" }],
       ["contact_open", undefined],
+    ]);
+  });
+
+  it("never reads what a visitor typed inside a button-like element", async () => {
+    const { win, messages } = load({ clicks: true });
+    win.document.body.innerHTML = `
+      <div role="button">Card <span contenteditable="true">SECRET</span>
+        <textarea>SECRET</textarea></div>
+      <div contenteditable="true"><button>SECRET</button></div>`;
+    for (const el of win.document.body.querySelectorAll<HTMLElement>(
+      "span,button",
+    ))
+      el.click();
+    const events = (await messages()).filter((m) => m.t === "event");
+    expect(events.map((m) => m.p)).toEqual([{ label: "Card" }, { label: "" }]);
+  });
+
+  it("records button inputs and links inside drawings", async () => {
+    const { win, messages } = load({ clicks: true });
+    win.document.body.innerHTML = `
+      <input type="button" value="Play" /><input type="reset" value="Clear" />
+      <input type="text" value="SECRET" />
+      <svg><a href="https://other.example/path"><text>Map</text></a></svg>`;
+    for (const el of win.document.body.querySelectorAll("input,text"))
+      el.dispatchEvent(
+        new (win as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent(
+          "click",
+          { bubbles: true },
+        ),
+      );
+    const events = (await messages()).filter((m) => m.t === "event");
+    expect(events.map((m) => [m.n, m.p])).toEqual([
+      ["click", { label: "Play" }],
+      ["click", { label: "Clear" }],
+      [
+        "outbound",
+        { host: "other.example", label: "Map", to: "other.example/path" },
+      ],
     ]);
   });
 

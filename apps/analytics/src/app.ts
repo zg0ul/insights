@@ -151,7 +151,7 @@ export function createApp(deps: AppDeps) {
         row.scrollDepth = payload.scrollDepth;
       } else {
         row.name = payload.name;
-        row.props = cleanTarget(payload.props, payload.url, site.pathMasks);
+        row.props = cleanTarget(payload.props, payload.url, site);
       }
 
       deps.push(row);

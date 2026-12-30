@@ -49,7 +49,9 @@ const IDLE_MS = 120_000;
 const TICK_MS = 1_000;
 const IGNORE_KEY = "insights:ignore";
 const CONTROLS =
-  "a[href],button,summary,[role=button],[role=tab],[role=menuitem]";
+  "a,button,summary,[role=button],[role=tab],[role=menuitem],input[type=button],input[type=submit],input[type=reset]";
+// Never part of a label: where a visitor types, and decoration.
+const UNREAD = "input,textarea,select,[contenteditable],[aria-hidden=true]";
 const DOWNLOAD = /\.(pdf|zip|dmg|exe|apk|ipa|csv|xlsx?|docx?|pptx?|mp4|mp3)$/i;
 
 export function start(
@@ -217,13 +219,19 @@ export function start(
     const control = clicks ? target?.closest(CONTROLS) : null;
     const text: Props = control ? { label: label(control) } : {};
     const link = target?.closest("a");
+    // A link inside an SVG has an object for its href.
+    const href =
+      typeof link?.href === "string" ? link.href : link?.getAttribute("href");
     let url: URL | undefined;
     try {
-      if (link?.href) url = new URL(link.href, loc.href);
+      if (href) url = new URL(href, loc.href);
     } catch {
       // not an address
     }
     const web = url?.protocol.startsWith("http");
+    const outside = web && url?.host !== loc.host;
+    const place = url && (outside ? url.host : "") + url.pathname;
+    const to: Props = control && place ? { to: place.slice(0, 200) } : {};
     if (
       url &&
       web &&
@@ -232,17 +240,20 @@ export function start(
       track("download", {
         file: url.pathname.split("/").pop() ?? url.pathname,
         ...text,
+        ...to,
       });
-    } else if (url && web && url.host !== loc.host) {
+    } else if (url && outside) {
       track("outbound", {
         host: url.host,
         ...text,
-        ...(control ? { to: (url.host + url.pathname).slice(0, 200) } : {}),
+        ...to,
       });
     } else if (control) {
       // mailto: and tel: keep only the kind, never the address.
-      const to = web ? url?.pathname.slice(0, 200) : url?.protocol;
-      track("click", { ...text, ...(to ? { to } : {}) });
+      track("click", {
+        ...text,
+        ...(url && !web ? { to: url.protocol } : to),
+      });
     }
   };
   doc.addEventListener("click", onClick, { capture: true });
@@ -255,7 +266,17 @@ export function start(
 }
 
 function label(control: Element): string {
-  const text = control.getAttribute("aria-label") ?? control.textContent;
+  if (control.closest("[contenteditable]")) return "";
+  let text = control.getAttribute("aria-label");
+  if (text === null && control.tagName === "INPUT")
+    text = (control as HTMLInputElement).value;
+  if (text === null) {
+    const copy = control.cloneNode(true) as Element;
+    copy.querySelectorAll(UNREAD).forEach((el) => {
+      el.remove();
+    });
+    text = copy.textContent;
+  }
   return text.replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
