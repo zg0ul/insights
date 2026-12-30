@@ -34,19 +34,20 @@ function visitsCte(sql: Sql, range: Range) {
   const to = range.to.toISOString();
   return sql`
     pv as (
-      select ts, visitor, path, pageview_id, referrer_host, utm_source, country, device, browser, os
+      select ts, visitor, path, pageview_id, referrer_host, utm_source, utm_medium, utm_campaign,
+        country, region, city, language, device, browser, os
       from events
       where site_id = ${site} and type = 1 and ts >= ${from} and ts < ${to}
     ),
     eng as (
       -- time is reported when the page is hidden, so allow it to arrive late
-      select pageview_id, sum(engaged_ms)::bigint as ms
+      select pageview_id, sum(engaged_ms)::bigint as ms, max(scroll_depth) as depth
       from events
       where site_id = ${site} and type = 2 and ts >= ${from} and ts < ${to}::timestamptz + interval '1 hour'
       group by pageview_id
     ),
     marked as (
-      select pv.*, coalesce(eng.ms, 0) as ms,
+      select pv.*, coalesce(eng.ms, 0) as ms, eng.depth,
         case when lag(pv.ts) over w is null or pv.ts - lag(pv.ts) over w > interval '30 minutes'
           then 1 else 0 end as starts
       from pv left join eng using (pageview_id)
@@ -59,7 +60,9 @@ function visitsCte(sql: Sql, range: Range) {
     visits as (
       select visitor, visit_no, count(*) as pages, sum(ms) as ms,
         (array_agg(path order by ts))[1] as entry,
-        (array_agg(coalesce(utm_source, referrer_host) order by ts))[1] as source
+        (array_agg(coalesce(utm_source, referrer_host) order by ts))[1] as source,
+        (array_agg(utm_medium order by ts))[1] as medium,
+        (array_agg(utm_campaign order by ts))[1] as campaign
       from p
       group by visitor, visit_no
     )`;
@@ -128,14 +131,38 @@ export interface Report {
     pageviews: number;
     visitors: number;
     medianMs: number;
+    /** Percent of the page reached. Null before the script reported it. */
+    medianDepth: number | null;
   }[];
   entries: { path: string; visits: number; bounces: number }[];
   sources: { name: string; visits: number }[];
+  campaigns: {
+    source: string | null;
+    medium: string | null;
+    campaign: string | null;
+    visits: number;
+  }[];
   countries: Breakdown[];
+  cities: {
+    city: string;
+    region: string | null;
+    country: string | null;
+    visitors: number;
+  }[];
+  languages: Breakdown[];
   devices: Breakdown[];
   browsers: Breakdown[];
   os: Breakdown[];
   events: { name: string; count: number; visitors: number }[];
+  /** Links and buttons. Without data-clicks: outbound and download only, no label. */
+  clicks: {
+    kind: "click" | "outbound" | "download";
+    path: string;
+    label: string | null;
+    target: string | null;
+    count: number;
+    visitors: number;
+  }[];
   eventProps: { name: string; key: string; value: string; count: number }[];
 }
 
@@ -166,7 +193,7 @@ export async function report(
       ) as bucket
     ),
     ev as (
-      select name, visitor, props from events
+      select name, visitor, path, props from events
       where site_id = ${site} and type = 3 and ts >= ${from} and ts < ${to}
     )
     select json_build_object(
@@ -186,7 +213,8 @@ export async function report(
       'pages', (
         select coalesce(json_agg(x), '[]') from (
           select path, count(*) as pageviews, count(distinct visitor) as visitors,
-            round(percentile_cont(0.5) within group (order by ms)) as "medianMs"
+            round(percentile_cont(0.5) within group (order by ms)) as "medianMs",
+            round(percentile_cont(0.5) within group (order by depth)) as "medianDepth"
           from p group by path order by 2 desc, 1 limit 100
         ) x
       ),
@@ -203,7 +231,22 @@ export async function report(
           from visits group by 1 order by 2 desc, 1 limit 500
         ) x
       ),
+      'campaigns', (
+        select coalesce(json_agg(x), '[]') from (
+          select source, medium, campaign, count(*) as visits
+          from visits where coalesce(medium, campaign) is not null
+          group by 1, 2, 3 order by 4 desc, 1, 2, 3 limit 50
+        ) x
+      ),
       'countries', ${breakdown("country")},
+      'cities', (
+        select coalesce(json_agg(x), '[]') from (
+          select city, region, country, count(distinct visitor) as visitors
+          from p where city is not null
+          group by 1, 2, 3 order by 4 desc, 1, 2, 3 limit 100
+        ) x
+      ),
+      'languages', ${breakdown("language")},
       'devices', ${breakdown("device")},
       'browsers', ${breakdown("browser")},
       'os', ${breakdown("os")},
@@ -213,10 +256,20 @@ export async function report(
           from ev group by name order by 2 desc, 1 limit 50
         ) x
       ),
+      'clicks', (
+        select coalesce(json_agg(x), '[]') from (
+          select name as kind, path, props->>'label' as label,
+            coalesce(props->>'to', props->>'file', props->>'host') as target,
+            count(*) as count, count(distinct visitor) as visitors
+          from ev where name in ('click', 'outbound', 'download')
+          group by 1, 2, 3, 4 order by 5 desc, 1, 2, 3, 4 limit 200
+        ) x
+      ),
       'eventProps', (
         select coalesce(json_agg(x), '[]') from (
           select name, kv.key, kv.value, count(*) as count
           from ev, jsonb_each_text(coalesce(ev.props, '{}'::jsonb)) kv
+          where not (ev.name in ('click', 'outbound', 'download') and kv.key in ('label', 'to'))
           group by 1, 2, 3 order by 4 desc, 1, 2, 3 limit 100
         ) x
       )

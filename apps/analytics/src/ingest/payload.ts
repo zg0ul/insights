@@ -11,6 +11,7 @@ export type Payload =
       pageviewId: string;
       referrer: string | undefined;
       screenWidth: number | undefined;
+      language: string | undefined;
     }
   | {
       type: "engagement";
@@ -18,6 +19,8 @@ export type Payload =
       url: URL;
       pageviewId: string;
       engagedMs: number;
+      /** Percent of the page reached so far. */
+      scrollDepth: number | undefined;
     }
   | {
       type: "event";
@@ -58,6 +61,10 @@ export function parsePayload(body: unknown): Payload | undefined {
         typeof w === "number" && Number.isInteger(w) && w > 0 && w < 20_000
           ? w
           : undefined,
+      language:
+        typeof body.l === "string"
+          ? /^[a-z]{2,3}(?=-|$)/i.exec(body.l)?.[0].toLowerCase()
+          : undefined,
     };
   }
   if (t === "engagement") {
@@ -69,7 +76,16 @@ export function parsePayload(body: unknown): Payload | undefined {
       e > MAX_ENGAGED_MS
     )
       return undefined;
-    return { type: "engagement", ...base, engagedMs: e };
+    const d = body.d;
+    return {
+      type: "engagement",
+      ...base,
+      engagedMs: e,
+      scrollDepth:
+        typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 100
+          ? d
+          : undefined,
+    };
   }
   if (t === "event") {
     const n = body.n;

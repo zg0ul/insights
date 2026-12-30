@@ -11,6 +11,8 @@ interface Sent {
   n?: string;
   p?: Record<string, unknown>;
   e?: number;
+  l?: string;
+  d?: number;
 }
 
 interface Page {
@@ -25,6 +27,7 @@ function load(
     gpc?: boolean;
     webdriver?: boolean;
     referrer?: string;
+    clicks?: boolean;
     win?: Window;
     before?: (win: Window) => void;
   } = {},
@@ -59,6 +62,7 @@ function load(
   const script = win.document.createElement("script");
   script.src = "https://example.com/_i/s.js";
   script.dataset.site = "example.com";
+  if (options.clicks) script.dataset.clicks = "";
   start(win, script);
   return { win, messages: () => Promise.all(sent) };
 }
@@ -164,6 +168,117 @@ describe("tracker", () => {
       ["download", { file: "resume.pdf" }],
       ["contact_open", undefined],
     ]);
+  });
+
+  it("records every link and button only when the site asks for clicks", async () => {
+    const html = `
+      <a id="out" href="https://github.com/zg0ul?token=secret"><i>GitHub</i></a>
+      <a id="cv" href="/resume.pdf">CV</a>
+      <a id="inside" href="/projects?token=secret">All   projects<b aria-hidden="true">02</b></a>
+      <a id="mail" href="mailto:me@example.com">Email me</a>
+      <button id="icon" aria-label="Open menu"><i>x</i></button>
+      <button id="long">${"a".repeat(200)}</button>
+      <button id="named" data-insights-event="contact_open">Contact</button>
+      <input id="typed" value="private text" />
+      <p id="text">Just text</p>`;
+    const clickAll = async (clicks: boolean) => {
+      const { win, messages } = load({ clicks });
+      win.document.body.innerHTML = html;
+      for (const el of win.document.body.querySelectorAll<HTMLElement>(
+        "[id]",
+      )) {
+        el.addEventListener("click", (e) => {
+          e.preventDefault();
+        });
+        (el.querySelector("i") ?? el).click();
+      }
+      return (await messages())
+        .filter((m) => m.t === "event")
+        .map((m) => [m.n, m.p]);
+    };
+    expect(await clickAll(true)).toEqual([
+      [
+        "outbound",
+        { host: "github.com", label: "GitHub", to: "github.com/zg0ul" },
+      ],
+      ["download", { file: "resume.pdf", label: "CV", to: "/resume.pdf" }],
+      ["click", { label: "All projects", to: "/projects" }],
+      ["click", { label: "Email me", to: "mailto:" }],
+      ["click", { label: "Open menu" }],
+      ["click", { label: "a".repeat(80) }],
+      ["contact_open", undefined],
+      ["click", { label: "Contact" }],
+    ]);
+    expect(await clickAll(false)).toEqual([
+      ["outbound", { host: "github.com" }],
+      ["download", { file: "resume.pdf" }],
+      ["contact_open", undefined],
+    ]);
+  });
+
+  it("never reads what a visitor typed inside a button-like element", async () => {
+    const { win, messages } = load({ clicks: true });
+    win.document.body.innerHTML = `
+      <div role="button">Card <span contenteditable="true">SECRET</span>
+        <textarea>SECRET</textarea></div>
+      <div contenteditable="true"><button>SECRET</button></div>`;
+    for (const el of win.document.body.querySelectorAll<HTMLElement>(
+      "span,button",
+    ))
+      el.click();
+    const events = (await messages()).filter((m) => m.t === "event");
+    expect(events.map((m) => m.p)).toEqual([{ label: "Card" }, { label: "" }]);
+  });
+
+  it("records button inputs and links inside drawings", async () => {
+    const { win, messages } = load({ clicks: true });
+    win.document.body.innerHTML = `
+      <input type="button" value="Play" /><input type="reset" value="Clear" />
+      <input type="text" value="SECRET" />
+      <svg><a href="https://other.example/path"><text>Map</text></a></svg>`;
+    for (const el of win.document.body.querySelectorAll("input,text"))
+      el.dispatchEvent(
+        new (win as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent(
+          "click",
+          { bubbles: true },
+        ),
+      );
+    const events = (await messages()).filter((m) => m.t === "event");
+    expect(events.map((m) => [m.n, m.p])).toEqual([
+      ["click", { label: "Play" }],
+      ["click", { label: "Clear" }],
+      [
+        "outbound",
+        { host: "other.example", label: "Map", to: "other.example/path" },
+      ],
+    ]);
+  });
+
+  it("counts a middle click, which opens a new tab, but not a right click", async () => {
+    const { win, messages } = load({ clicks: true });
+    win.document.body.innerHTML = `<a href="/projects">Projects</a>`;
+    const link = win.document.querySelector("a");
+    const Mouse = (win as unknown as { MouseEvent: typeof MouseEvent })
+      .MouseEvent;
+    for (const button of [1, 2])
+      link?.dispatchEvent(new Mouse("auxclick", { bubbles: true, button }));
+    const events = (await messages()).filter((m) => m.t === "event");
+    expect(events).toHaveLength(1);
+  });
+
+  it("reports the language and how far down the page was read", async () => {
+    const { win, messages } = load();
+    const page = win.document.documentElement;
+    Object.defineProperty(page, "scrollHeight", { value: 4000 });
+    Object.defineProperty(win, "innerHeight", { value: 1000 });
+    Object.defineProperty(win, "scrollY", { value: 1000, writable: true });
+    vi.advanceTimersByTime(2_000);
+    (win as { scrollY: number }).scrollY = 0;
+    vi.advanceTimersByTime(2_000);
+    win.history.pushState(null, "", "/next");
+    const [first, engagement] = await messages();
+    expect(first?.l).toBe(win.navigator.language);
+    expect(engagement?.d).toBe(50);
   });
 
   it("sends calls made before the script loaded", async () => {
