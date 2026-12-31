@@ -1,8 +1,9 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { productReports } from "../products/index.ts";
 import { parseRange, ZONES } from "./range.ts";
 import type { Sql } from "../db/client.ts";
-import type { SiteRegistry } from "../sites.ts";
+import { parseSite, type SiteRegistry } from "../sites.ts";
 import { firstSeen, history, report, summary, type Range } from "./queries.ts";
 
 export interface StatsApi {
@@ -34,6 +35,15 @@ export function statsRoutes(
       sites: (await sites.list()).map(({ id, name }) => ({ id, name })),
     }),
   );
+
+  // Adds only, so a typo can't change a site that is already counted.
+  app.post("/sites", bodyLimit({ maxSize: 8192 }), async (c) => {
+    const site = parseSite(await c.req.json().catch(() => null));
+    if (!site) return c.json({ error: "invalid site" }, 400);
+    return (await sites.add(site))
+      ? c.body(null, 204)
+      : c.json({ error: "site exists" }, 409);
+  });
 
   // GET /stats?site=zg0ul.com&from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z&tz=Asia/Amman
   app.get("/stats", async (c) => {

@@ -13,6 +13,8 @@ export interface Site {
 export interface SiteRegistry {
   get(id: string): Promise<Site | undefined>;
   list(): Promise<Site[]>;
+  /** False when a site with this ID exists. It is left as it was. */
+  add(site: Site): Promise<boolean>;
 }
 
 /** Sites from the database, re-read at most once a minute. */
@@ -47,6 +49,16 @@ export function createSiteRegistry(db: Db, ttlMs = 60_000): SiteRegistry {
         a.id.localeCompare(b.id),
       );
     },
+    async add(site) {
+      const added = await db
+        .insert(sites)
+        .values(site)
+        .onConflictDoNothing()
+        .returning({ id: sites.id });
+      // Count its visits now, not at the next re-read.
+      loaded = undefined;
+      return added.length > 0;
+    },
   };
 }
 
@@ -63,6 +75,34 @@ export function parseMask(value: string): string {
     segments.some((s) => s !== "*");
   if (!valid) throw new Error(`Not a mask: "${value}". Example: "/join/*"`);
   return value;
+}
+
+const HOST =
+  /^(?=.{4,100}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/;
+
+const isList = (value: unknown, max: number): value is string[] =>
+  Array.isArray(value) &&
+  value.length <= max &&
+  value.every((v) => typeof v === "string" && v.length <= 200);
+
+/**
+ * A new site as sent to the API, or null. Hosts must be written the way a
+ * browser reports them, because a visit from any other spelling is dropped.
+ */
+export function parseSite(input: unknown): Site | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { id, name, hosts, pathMasks } = input as Record<string, unknown>;
+  if (typeof id !== "string" || !HOST.test(id)) return null;
+  if (typeof name !== "string" || !/^(?=.*\S)\P{C}{1,60}$/u.test(name))
+    return null;
+  if (!isList(hosts, 10) || !hosts.length || !hosts.every((h) => HOST.test(h)))
+    return null;
+  if (!isList(pathMasks, 20)) return null;
+  try {
+    return { id, name, hosts, pathMasks: pathMasks.map(parseMask) };
+  } catch {
+    return null;
+  }
 }
 
 /** Adds or updates a site. Masks stay as they are unless new ones are given. */
