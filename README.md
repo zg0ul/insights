@@ -5,7 +5,7 @@
 
 Insights counts website visitors without cookies and reports suuuperXO activity by device. Both reports read from a private Postgres database. The [game copy](#suuuperxo) is optional.
 
-- **One service for every site.** A 1.6 KB script (gzipped) goes on each page and reports to `/_i` on the site's own domain, so there are no third-party requests. Adding a site takes one script tag.
+- **One service for every site.** A script under 2 KB (gzipped) goes on each page and reports to `/_i` on the site's own domain, so there are no third-party requests. Once a site is registered and routed, load one script tag.
 - **Honest numbers.** Visitors, visits, bounces and time on screen are defined below and covered by tests against a real Postgres.
 - **Cheap to run.** One Node process and one Postgres database. Raw website events are kept for 24 months and daily totals forever. Game history stays until deletion.
 
@@ -119,6 +119,26 @@ To call it before the script has loaded:
     };
 </script>
 ```
+
+### Private website paths
+
+Use this script alone on the suuuperXO website and PasteIt. Register each site and route `/_i/*` as above. Keep the server masks as a second safeguard.
+
+```html
+<script
+  defer
+  src="/_i/private.js"
+  referrerpolicy="strict-origin"
+  data-site="suuuperxo.zg0ul.com"
+  data-paths="/ /privacy /delete-account /join/* /dev/join/* /staging/join/*"
+></script>
+```
+
+For PasteIt use `data-site="pasteit.live"` on `pasteit.live`, with its own paths such as `/ /privacy /dashboard /dashboard/sites/*`. Only load the script on the production app. The tracker also recognizes its www alias. A customer domain must never load it. The script checks the origin and site again before tracking.
+
+Keep the labels in `data-paths` static. Never build them from the current URL or user input. Exact paths take precedence. The first matching mask wins among masks. A mask like `/join/*` covers descendants at any depth. Trailing slashes on page URLs are ignored and unknown paths become `/other`. Missing or malformed configuration disables tracking.
+
+Pageviews, engagement and automatic outbound and download counts use only the canonical site origin and the matching label for the page URL. Custom events are disabled. The script omits query strings, fragments, referrer data, destinations, filenames, event properties, the browser language and reading depth. `data-clicks` has no effect. The script tag limits the initial request’s referrer to the origin. Event requests omit credentials and use an origin-only referrer policy to keep the POST origin available for validation.
 
 ## Stats API
 

@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./s.js": "./dist/s.js"
+    "./s.js": "./dist/s.js",
+    "./private.js": "./dist/private.js"
   },
   "files": [
     "dist"

@@ -36,6 +36,7 @@ export interface AppDeps {
   country: CountryLookup;
   trustCloudflare: boolean;
   trackerScript: string;
+  privateTrackerScript: string;
   /** Address of the TCP peer (Traefik in production). */
   socketAddress: (c: Context) => string | undefined;
   ready: () => Promise<boolean>;
@@ -54,13 +55,14 @@ export function createApp(deps: AppDeps) {
   const app = new Hono();
 
   // Public, through each site's own address (Traefik routes <site>/_i/*).
-  app.get("/_i/s.js", (c) =>
-    c.body(deps.trackerScript, 200, {
+  const serveScript = (script: string) => (c: Context) =>
+    c.body(script, 200, {
       "content-type": "text/javascript; charset=utf-8",
       "cache-control": "public, max-age=3600, stale-while-revalidate=86400",
       "x-content-type-options": "nosniff",
-    }),
-  );
+    });
+  app.get("/_i/s.js", serveScript(deps.trackerScript));
+  app.get("/_i/private.js", serveScript(deps.privateTrackerScript));
 
   app.post(
     "/_i/e",
