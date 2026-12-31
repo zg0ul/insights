@@ -2,7 +2,7 @@
 // The database is wiped first, so never point it at real data.
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createApp } from "../src/app.ts";
+import { createApp, type AppDeps } from "../src/app.ts";
 import { createDb, migrate } from "../src/db/client.ts";
 import { events, sites } from "../src/db/schema.ts";
 import { requestDeletion, sendDeletions } from "../src/deletions.ts";
@@ -46,7 +46,7 @@ describe.skipIf(!url)("with a database", () => {
   const metrics = new Metrics();
   let clock = at(0);
   const siteRegistry = createSiteRegistry(db, 0);
-  const app = createApp({
+  const deps: AppDeps = {
     sites: siteRegistry,
     salts: createSaltStore(db),
     push: (row) => queued.push(row),
@@ -62,7 +62,8 @@ describe.skipIf(!url)("with a database", () => {
     statsToken: TOKEN,
     requestDeletion: (code) => requestDeletion(sql, code),
     now: () => clock,
-  });
+  };
+  const app = createApp(deps);
 
   it.each([
     ["/_i/s.js", "/* tracker */"],
@@ -570,6 +571,78 @@ describe.skipIf(!url)("with a database", () => {
     const [leaked] =
       await sql`select count(*)::int as n from events e where e::text like '%ABCD2345%'`;
     expect(leaked?.n).toBe(0);
+  });
+
+  describe("adding a site over the API", () => {
+    // The default re-read time, so a stale list would show up here.
+    const registry = createSiteRegistry(db);
+    const rows: EventRow[] = [];
+    const api = createApp({
+      ...deps,
+      sites: registry,
+      push: (row) => rows.push(row),
+      stats: { sql, sites: registry },
+      statsWriteToken: "w".repeat(40),
+      dashboardReadToken: "d".repeat(40),
+    });
+    const post = (body: unknown, token = "w".repeat(40)) =>
+      api.request("/api/v1/sites", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token },
+        body: JSON.stringify(body),
+      });
+    const site = {
+      id: "new.example.com",
+      name: "New site",
+      hosts: ["new.example.com"],
+      pathMasks: ["/join/*"],
+    };
+    const visit = () =>
+      api.request("/_i/e", {
+        method: "POST",
+        headers: { "user-agent": CHROME, "content-type": "text/plain" },
+        body: JSON.stringify({
+          s: site.id,
+          t: "pageview",
+          u: "https://new.example.com/join/ABCD2345",
+          pv: "a".repeat(24),
+          w: 1440,
+        }),
+      });
+
+    it("counts its visits at once, with private paths hidden", async () => {
+      expect((await visit()).status).toBe(204);
+      expect(rows).toEqual([]);
+      expect((await post(site)).status).toBe(204);
+      await visit();
+      expect(rows).toMatchObject([{ siteId: site.id, path: "/join/*" }]);
+    });
+
+    it("leaves an existing site as it was", async () => {
+      const again = await post({ ...site, name: "Other", pathMasks: [] });
+      expect(again.status).toBe(409);
+      expect(await registry.get(site.id)).toEqual(site);
+    });
+
+    it("needs the write token", async () => {
+      const other = { ...site, id: "other.example.com" };
+      for (const token of [TOKEN, "d".repeat(40), ""])
+        expect((await post(other, token)).status).toBe(401);
+      expect(await registry.get(other.id)).toBeUndefined();
+    });
+
+    it.each([
+      ["no body", null],
+      ["an ID that isn't a hostname", { ...site, id: "a b" }],
+      ["a full address", { ...site, hosts: ["https://new.example.com/"] }],
+      ["capitals", { ...site, hosts: ["New.example.com"] }],
+      ["no hosts", { ...site, hosts: [] }],
+      ["a blank name", { ...site, name: " " }],
+      ["a mask that hides everything", { ...site, pathMasks: ["/*"] }],
+      ["no list of masks", { ...site, pathMasks: undefined }],
+    ])("refuses %s", async (_, body) => {
+      expect((await post(body)).status).toBe(400);
+    });
   });
 
   it("keeps masks when a site is saved again without them", async () => {
