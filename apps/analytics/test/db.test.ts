@@ -55,12 +55,23 @@ describe.skipIf(!url)("with a database", () => {
     country: () => undefined,
     trustCloudflare: true,
     trackerScript: "/* tracker */",
+    privateTrackerScript: "/* private */",
     socketAddress: () => "10.0.0.2",
     ready: async () => true,
     stats: { sql, sites: siteRegistry },
     statsToken: TOKEN,
     requestDeletion: (code) => requestDeletion(sql, code),
     now: () => clock,
+  });
+
+  it.each([
+    ["/_i/s.js", "/* tracker */"],
+    ["/_i/private.js", "/* private */"],
+  ])("serves the correct bundle at %s", async (path, bundle) => {
+    const response = await app.request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/javascript");
+    expect(await response.text()).toBe(bundle);
   });
 
   const save = async () => {
@@ -120,6 +131,7 @@ describe.skipIf(!url)("with a database", () => {
       "0005_staging_players.sql",
       "0006_product_environments.sql",
       "0007_device_erasure_index.sql",
+      "0008_visit_details.sql",
     ]);
     expect(await migrate(sql)).toEqual([]);
     await runJobs(sql, { now: at(0), retentionMonths: 3 });
@@ -275,6 +287,7 @@ describe.skipIf(!url)("with a database", () => {
       pageviews: 2,
       visitors: 2,
       medianMs: 4_000,
+      medianDepth: null,
     });
     expect(r.entries).toEqual([
       { path: "/", visits: 2, bounces: 1 },
@@ -304,6 +317,119 @@ describe.skipIf(!url)("with a database", () => {
     expect(
       (await get(`/api/v1/stats?site=nope&from=${from}&to=${to}`)).status,
     ).toBe(404);
+  });
+
+  it("reports places, languages, campaigns, clicks and reading depth", async () => {
+    await saveSite(db, {
+      id: "details.com",
+      name: "Details",
+      hosts: ["details.com"],
+      pathMasks: ["/join/*"],
+    });
+    const post = (
+      body: Record<string, unknown>,
+      city: string,
+      ip: string,
+      region = city,
+    ) => {
+      clock = at(0);
+      return app.request("/_i/e", {
+        method: "POST",
+        body: JSON.stringify({ s: "details.com", ...body }),
+        headers: {
+          "user-agent": CHROME,
+          "x-forwarded-for": "172.70.1.1",
+          "cf-connecting-ip": ip,
+          "cf-ipcountry": "JO",
+          "cf-ipcity": city,
+          "cf-region": region,
+        },
+      });
+    };
+    const page = (pv: string, path: string) => ({
+      u: `https://details.com${path}`,
+      pv: pv.padEnd(24, "0"),
+    });
+    const amman = ["Amman", "198.51.100.1"] as const;
+    const irbid = ["Irbid", "198.51.100.2"] as const;
+    const first = page(
+      "a1",
+      "/?utm_source=linkedin&utm_medium=social&utm_campaign=Launch",
+    );
+    await post({ ...first, t: "pageview", l: "ar-JO" }, ...amman);
+    // Time arrives in parts, each with the deepest point so far.
+    await post({ ...first, t: "engagement", e: 2_000, d: 40 }, ...amman);
+    await post({ ...first, t: "engagement", e: 2_000, d: 80 }, ...amman);
+    await post({ ...page("b1", "/"), t: "pageview", l: "en-US" }, ...irbid);
+    const click = (n: string, p: Record<string, string>) => ({
+      ...page("a1", "/"),
+      t: "event",
+      n,
+      p,
+    });
+    const room = click("click", { label: "Join", to: "/join/SECRET" });
+    await post(room, ...amman);
+    await post(room, ...amman);
+    await post(room, ...irbid);
+    await post(
+      click("outbound", {
+        host: "github.com",
+        label: "GitHub",
+        to: "github.com/zg0ul",
+      }),
+      ...amman,
+    );
+    await post(click("contact_sent", { form: "contact" }), ...amman);
+    await save();
+
+    const [leaked] =
+      await sql`select count(*)::int as n from events where props::text like '%SECRET%'`;
+    expect(leaked?.n).toBe(0);
+
+    const from = today.toISOString();
+    const to = new Date(today.getTime() + 86_400_000).toISOString();
+    const res = await app.request(
+      `/api/v1/stats?site=details.com&from=${from}&to=${to}&tz=UTC`,
+      { headers: { authorization: `Bearer ${TOKEN}` } },
+    );
+    const r = (await res.json()) as Report;
+    expect(r.cities).toEqual([
+      { city: "Amman", region: "Amman", country: "JO", visitors: 1 },
+      { city: "Irbid", region: "Irbid", country: "JO", visitors: 1 },
+    ]);
+    expect(r.languages).toEqual([
+      { name: "ar", visitors: 1 },
+      { name: "en", visitors: 1 },
+    ]);
+    expect(r.campaigns).toEqual([
+      { source: "linkedin", medium: "social", campaign: "launch", visits: 1 },
+    ]);
+    expect(r.clicks).toEqual([
+      {
+        kind: "click",
+        path: "/",
+        label: "Join",
+        target: "/join/*",
+        count: 3,
+        visitors: 2,
+      },
+      {
+        kind: "outbound",
+        path: "/",
+        label: "GitHub",
+        target: "github.com/zg0ul",
+        count: 1,
+        visitors: 1,
+      },
+    ]);
+    expect(r.pages[0]?.medianDepth).toBe(80);
+    // The clicks list has these already, with the label and target together.
+    expect(r.eventProps).toEqual([
+      { name: "contact_sent", key: "form", value: "contact", count: 1 },
+      { name: "outbound", key: "host", value: "github.com", count: 1 },
+    ]);
+    await sql`delete from sites where id = 'details.com'`;
+    await sql`delete from events where site_id = 'details.com'`;
   });
 
   it("buckets by the requested time zone", async () => {

@@ -45,9 +45,11 @@ jobs:
           CATALOG_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
       - name: Tracker size
         run: |
-          gz=$(gzip -9 -c packages/tracker/dist/s.js | wc -c)
-          echo "s.js is $gz bytes gzipped" >> "$GITHUB_STEP_SUMMARY"
-          test "$gz" -le 2048
+          for file in s.js private.js; do
+            gz=$(gzip -9 -c "packages/tracker/dist/$file" | wc -c)
+            echo "$file is $gz bytes gzipped" >> "$GITHUB_STEP_SUMMARY"
+            test "$gz" -le 2048
+          done
 
   docker:
     runs-on: ubuntu-latest

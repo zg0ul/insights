@@ -52,6 +52,10 @@ export const events = pgTable("events", {
   name: text(),
   props: jsonb().$type<Record<string, string | number | boolean>>(),
   engagedMs: integer("engaged_ms"),
+  region: text(),
+  city: text(),
+  language: text(),
+  scrollDepth: smallint("scroll_depth"),
 });
 
 export type EventRow = typeof events.$inferInsert;
