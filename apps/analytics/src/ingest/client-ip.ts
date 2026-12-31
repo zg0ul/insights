@@ -47,6 +47,9 @@ export interface ClientInfo {
   ip: string;
   /** ISO country from Cloudflare, when trusted. */
   country: string | undefined;
+  /** From Cloudflare too, once "Add visitor location headers" is on. */
+  region: string | undefined;
+  city: string | undefined;
 }
 
 /**
@@ -71,10 +74,19 @@ export function clientInfo(
       return {
         ip,
         country: cc && /^[A-Z]{2}$/.test(cc) && cc !== "XX" ? cc : undefined,
+        region: place(headers.get("cf-region")),
+        city: place(headers.get("cf-ipcity")),
       };
     }
   }
-  return { ip: peer, country: undefined };
+  return { ip: peer, country: undefined, region: undefined, city: undefined };
+}
+
+/** Cloudflare sends UTF-8, which header values hold as one character per byte. */
+function place(value: string | null): string | undefined {
+  if (!value) return undefined;
+  const name = Buffer.from(value, "latin1").toString("utf8").trim();
+  return name.slice(0, 100) || undefined;
 }
 
 function unmap(ip: string): string {

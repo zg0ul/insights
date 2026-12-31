@@ -25,31 +25,33 @@ Insights counts website visitors without cookies and reports suuuperXO activity 
 
 ## What the website script records
 
-| Kind       | When                                                                                               |
-| ---------- | -------------------------------------------------------------------------------------------------- |
-| pageview   | every page opened, including client-side navigations (History API)                                 |
-| engagement | time the page was visible and in use, sent when the page is hidden or left                         |
-| event      | outbound links, file downloads, `data-insights-event="name"` clicks, `insights("name", { props })` |
+| Kind       | When                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------- |
+| pageview   | every page opened, including client-side navigations (History API)                                       |
+| engagement | time the page was visible and in use, and how far down it was read, sent when the page is hidden or left |
+| event      | outbound links, file downloads, `data-insights-event="name"` clicks, `insights("name", { props })`       |
 
 What is stored for each event:
 
-- **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, device class, browser and OS.
+- **Kept:** the path (never the query string or fragment, and with private parts [masked](#adding-a-site)), an outside referrer's host, campaign tags (`utm_*`, `ref`), country, region, city, language, device class, browser, OS and the furthest point reached on the page.
 - **Not kept:** IP addresses, full user-agent strings, cookies, and anything stored in the browser.
 
 ## Website definitions
 
-| Number         | Meaning                                                                                                                                                                                                                                  |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Visitor        | A code made from `sha256(monthly secret, site, IP, user agent)`. The same person on the same site in the same UTC month gets the same code. The secret is deleted when the month ends, after which nobody can link a code back to an IP. |
-| Visit          | One visitor's pageviews with no gap longer than 30 minutes                                                                                                                                                                               |
-| Bounce         | A visit with one pageview and under 10 seconds on screen                                                                                                                                                                                 |
-| Source         | Where a visit came from: its campaign tag (`utm_source`, `ref`) if it has one, otherwise the referring site. Well-known places are grouped under one name, so `utm_source=linkedin`, `linkedin.com` and `lnkd.in` all count as LinkedIn. |
-| Time on screen | Time the tab was visible and in use. It stops counting after 2 minutes with no input. Reported as a median, because one forgotten tab skews an average.                                                                                  |
+| Number         | Meaning                                                                                                                                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Visitor        | A code made from `sha256(monthly secret, site, IP, user agent)`, with only the network half (/64) of an IPv6 address, because devices keep changing the rest. The same person on the same site in the same UTC month gets the same code. The secret is deleted when the month ends, after which nobody can link a code back to an IP. |
+| Visit          | One visitor's pageviews with no gap longer than 30 minutes                                                                                                                                                                                                                                                                            |
+| Bounce         | A visit with one pageview and under 10 seconds on screen                                                                                                                                                                                                                                                                              |
+| Source         | Where a visit came from: its campaign tag (`utm_source`, `ref`) if it has one, otherwise the referring site. Well-known places are grouped under one name, so `utm_source=linkedin`, `linkedin.com` and `lnkd.in` all count as LinkedIn.                                                                                              |
+| Reading depth  | The furthest point of the page that was on screen, as a percent of its height. Checked once a second and reported as a median.                                                                                                                                                                                                        |
+| Time on screen | Time the tab was visible and in use. It stops counting after 2 minutes with no input. Reported as a median, because one forgotten tab skews an average.                                                                                                                                                                               |
 
 Known limits:
 
 - **Several devices:** one person on two devices counts as two.
-- **IP changes:** a visitor whose IP changes mid-month counts again.
+- **IP changes:** a visitor whose IP changes mid-month counts again, for example when moving from Wi-Fi to mobile data.
+- **Same browser, same network:** two people with identical browser versions behind one IPv4 address or IPv6 network count as one.
 - **Ranges across months:** codes change every month, so visitors in a range that spans two months are counted once per month.
 
 ## Website privacy
@@ -94,7 +96,7 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 ## Adding a site
 
 1. Register it: `pnpm --filter @insights/analytics site add example.com "Example" example.com www.example.com`
-   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks. A mask covers the page's path only: campaign tags, a referrer's host, and event names and properties are saved as sent, so keep private values out of those.
+   If some addresses hold something private, such as `/join/ABCD2345`, add `--mask "/join/*"`. The path is then saved as `/join/*`. Repeat `--mask` for more, and register masks **before** the script goes on those pages. A running service re-reads its sites once a minute, so on a site that is already counted, wait a minute before publishing such pages. Saving a site again without `--mask` keeps its masks. A mask covers the page's path and, with `data-clicks`, where a clicked link leads and a download's file name. Everything else is saved as sent: campaign tags, a referrer's host, link labels, other event names and properties, and a download's file name without `data-clicks`. Keep private values out of those.
 
 2. Route `Host(example.com) && PathPrefix(/_i)` to the service in Traefik (Coolify: a label on the analytics container).
 3. Add the script to the site's pages:
@@ -102,6 +104,9 @@ An hourly job does the maintenance. It takes a Postgres advisory lock, so only o
 ```html
 <script defer src="/_i/s.js" data-site="example.com"></script>
 ```
+
+4. To record **every click**, add `data-clicks` to the script tag. Each link and button then sends its visible label (80 characters at most) and where it leads. Outbound links also keep the path on the other site. Leave it off where a label or an outside address can be private, such as a list of someone's files. Text a visitor types is never read, not even inside a clickable card, a `mailto:` or `tel:` link keeps only its kind, and a link to a masked page is masked too.
+5. For **regions and cities**, the site has to be behind Cloudflare. In its dashboard open Rules → Settings → Managed Transforms and turn on **Add visitor location headers**. Without it, only countries are recorded. A city is an estimate from the IP address, and a VPN shows the VPN's city.
 
 To call it before the script has loaded:
 
@@ -133,18 +138,18 @@ For PasteIt use `data-site="pasteit.live"` on `pasteit.live`, with its own paths
 
 Keep the labels in `data-paths` static. Never build them from the current URL or user input. Exact paths take precedence. The first matching mask wins among masks. A mask like `/join/*` covers descendants at any depth. Trailing slashes on page URLs are ignored and unknown paths become `/other`. Missing or malformed configuration disables tracking.
 
-Pageviews, engagement and automatic outbound and download counts use only the canonical site origin and the matching label for the page URL. Custom events are disabled. The script omits query strings, fragments, referrer data, destinations, filenames and event properties. The script tag limits the initial request’s referrer to the origin. Event requests omit credentials and use an origin-only referrer policy to keep the POST origin available for validation.
+Pageviews, engagement and automatic outbound and download counts use only the canonical site origin and the matching label for the page URL. Custom events are disabled. The script omits query strings, fragments, referrer data, destinations, filenames, event properties, the browser language and reading depth. `data-clicks` has no effect. The script tag limits the initial request’s referrer to the origin. Event requests omit credentials and use an origin-only referrer policy to keep the POST origin available for validation.
 
 ## Stats API
 
 `Authorization: Bearer $STATS_TOKEN`
 
-| Endpoint                                | Returns                                                                                                                                                                                                                                                                                                                            |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                                                                                                                                                               |
-| `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, countries, devices, browsers, OS, events and event properties. `since` is the oldest pageview kept, and `previousComplete` says whether the whole previous period has data, so a comparison is fair. |
-| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete`, plus an `apps` array with game summaries                                                                                                                                                                                                                    |
-| `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                    |
+| Endpoint                                | Returns                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/v1/sites`                     | the registered sites                                                                                                                                                                                                                                                                                                                                                     |
+| `GET /api/v1/stats?site=&from=&to=&tz=` | Summary, previous period, a time series (hourly up to 2 days, daily otherwise), plus breakdowns: pages, entry pages, sources, campaigns, countries, cities, languages, devices, browsers, OS, clicks, events and event properties. `since` is the oldest pageview kept, and `previousComplete` says whether the whole previous period has data, so a comparison is fair. |
+| `GET /api/v1/overview?from=&to=`        | every site's summary, previous period, `since` and `previousComplete`, plus an `apps` array with game summaries                                                                                                                                                                                                                                                          |
+| `GET /api/v1/history?site=`             | daily totals and monthly visitors, kept forever                                                                                                                                                                                                                                                                                                                          |
 
 ## suuuperXO
 

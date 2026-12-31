@@ -1,12 +1,16 @@
-// Shared browser tracker. The /_i/private.js entry point restricts URLs and events.
+// Shared browser tracker. The /_i/private.js build restricts URLs and events.
 //
 // <script defer src="/_i/s.js" data-site="example.com"></script>
 //
-// The standard /_i/s.js entry point sends three kinds of events to /_i/e:
+// The standard /_i/s.js build sends three kinds of events to /_i/e:
 //   pageview    every page opened, including client-side navigations
 //   engagement  milliseconds the page was on screen and in use, sent as deltas
 //   event       named actions: outbound links, downloads, data-insights-event
 //               clicks, and window.insights("name", { props })
+//
+// With data-clicks on the script tag, a click on any other link or button is an
+// event too, and every click carries its visible label. Use it only where
+// labels are public. What a visitor types is never read.
 //
 // Sends nothing when the browser asks not to be tracked (Global Privacy
 // Control or Do Not Track), under automation, or when this browser opted out
@@ -28,7 +32,13 @@ interface Payload {
   n?: string;
   p?: Props;
   e?: number;
+  l?: string;
+  d?: number;
 }
+
+// build.mjs fills this in, so each script leaves out the code only the other
+// one uses. True only for /_i/private.js.
+declare const PRIVATE: boolean;
 
 declare global {
   interface Window {
@@ -42,6 +52,10 @@ declare global {
 const IDLE_MS = 120_000;
 const TICK_MS = 1_000;
 const IGNORE_KEY = "insights:ignore";
+const CONTROLS =
+  "a,button,summary,[role=button],[role=tab],[role=menuitem],input[type=button],input[type=submit],input[type=reset]";
+// Never part of a label: where a visitor types, and decoration.
+const UNREAD = "input,textarea,select,[contenteditable],[aria-hidden=true]";
 const DOWNLOAD = /\.(pdf|zip|dmg|exe|apk|ipa|csv|xlsx?|docx?|pptx?|mp4|mp3)$/i;
 
 function privatePaths(site: string, script: HTMLScriptElement, origin: string) {
@@ -62,7 +76,7 @@ function privatePaths(site: string, script: HTMLScriptElement, origin: string) {
   return paths;
 }
 
-function label(paths: string[], pathname: string) {
+function pageLabel(paths: string[], pathname: string) {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (paths.includes(path)) return path;
   return (
@@ -74,23 +88,22 @@ function label(paths: string[], pathname: string) {
 export function start(
   win: Window = window,
   script = win.document.currentScript as HTMLScriptElement | null,
-  mode: "standard" | "private" = "standard",
 ): void {
   const doc = win.document;
   const nav = win.navigator;
   const loc = win.location;
   const site = script?.dataset.site;
   if (!script || !site) return;
-  const paths =
-    mode === "private" ? privatePaths(site, script, loc.origin) : undefined;
-  if (mode === "private" && !paths) return;
+  const paths = PRIVATE ? privatePaths(site, script, loc.origin) : [];
+  if (!paths) return;
   const endpoint = new URL("e", script.src).href;
+  const clicks = script.dataset.clicks !== undefined;
 
   const pending = win.insights?.q ?? [];
   const noop: InsightsFn = () => undefined;
 
   if (
-    optedOut(win, mode) ||
+    optedOut(win) ||
     nav.globalPrivacyControl === true ||
     nav.doNotTrack === "1" ||
     nav.webdriver
@@ -105,13 +118,14 @@ export function start(
   // client-side navigation may already have changed location.
   let href = "";
   let engagedMs = 0;
+  let depth = 0;
   let lastTick = Date.now();
   let lastActivity = lastTick;
 
   const send = (body: Payload) => {
     const data = JSON.stringify(body);
     // Beacon cannot omit cookies or enforce an origin-only Referer.
-    if (!paths) {
+    if (!PRIVATE) {
       try {
         if (nav.sendBeacon(endpoint, new Blob([data], { type: "text/plain" })))
           return;
@@ -124,7 +138,7 @@ export function start(
         method: "POST",
         body: data,
         keepalive: true,
-        ...(paths
+        ...(PRIVATE
           ? ({
               credentials: "omit",
               referrerPolicy: "strict-origin",
@@ -144,10 +158,27 @@ export function start(
     lastTick = now;
   };
 
+  // Once a second, not on every scroll: reading the page height can force the
+  // browser to lay the page out.
+  const measure = () => {
+    if (PRIVATE || doc.visibilityState !== "visible") return;
+    const height = doc.documentElement.scrollHeight;
+    if (!height) return;
+    const seen = Math.round(((win.scrollY + win.innerHeight) / height) * 100);
+    depth = Math.max(depth, Math.min(100, seen));
+  };
+
   const flushEngagement = () => {
     tick();
     if (pv && engagedMs >= 1000) {
-      send({ s: site, t: "engagement", u: href, pv, e: engagedMs });
+      send({
+        s: site,
+        t: "engagement",
+        u: href,
+        pv,
+        e: engagedMs,
+        ...(!PRIVATE && depth ? { d: depth } : {}),
+      });
       engagedMs = 0;
     }
   };
@@ -156,16 +187,17 @@ export function start(
     if (loc.pathname === path) return;
     flushEngagement();
     path = loc.pathname;
-    href = paths ? "https://" + site + label(paths, path) : loc.href;
+    href = PRIVATE ? "https://" + site + pageLabel(paths, path) : loc.href;
     pv = id();
     engagedMs = 0;
+    depth = 0;
     lastActivity = lastTick = Date.now();
     send({
       s: site,
       t: "pageview",
       u: href,
       pv,
-      ...(paths ? {} : { r: referrer }),
+      ...(PRIVATE ? {} : { r: referrer, l: nav.language }),
       w: win.screen.width,
     });
   };
@@ -175,10 +207,10 @@ export function start(
     send({
       s: site,
       t: "event",
-      u: paths ? href : loc.href,
+      u: PRIVATE ? href : loc.href,
       pv,
       n: name,
-      ...(!paths && props ? { p: props } : {}),
+      ...(!PRIVATE && props ? { p: props } : {}),
     });
   };
 
@@ -214,44 +246,86 @@ export function start(
     else lastTick = lastActivity = Date.now();
   });
   win.addEventListener("pagehide", flushEngagement);
-  setInterval(tick, TICK_MS);
+  setInterval(() => {
+    tick();
+    measure();
+  }, TICK_MS);
 
-  doc.addEventListener(
-    "click",
-    (event) => {
-      const target = event.target as Element | null;
-      const named = target?.closest<HTMLElement>("[data-insights-event]");
-      const eventName = named?.dataset.insightsEvent;
-      if (!paths && eventName) track(eventName);
+  const onClick = (event: MouseEvent) => {
+    if (event.button > 1) return; // right click
+    const target = event.target as Element | null;
+    const named = target?.closest<HTMLElement>("[data-insights-event]");
+    const eventName = named?.dataset.insightsEvent;
+    if (!PRIVATE && eventName) track(eventName);
 
-      const link = target?.closest("a");
-      if (!link?.href) return;
-      let url: URL;
-      try {
-        url = new URL(link.href, loc.href);
-      } catch {
-        return;
-      }
-      if (!url.protocol.startsWith("http")) return;
-      if (link.hasAttribute("download") || DOWNLOAD.test(url.pathname)) {
-        track("download", {
-          file: url.pathname.split("/").pop() ?? url.pathname,
-        });
-      } else if (url.host !== loc.host) {
-        track("outbound", { host: url.host });
-      }
-    },
-    { capture: true },
-  );
+    // Labels can hold customer text, so the private script never reads them.
+    const control = !PRIVATE && clicks ? target?.closest(CONTROLS) : null;
+    const text: Props = control ? { label: label(control) } : {};
+    const link = target?.closest("a");
+    // A link inside an SVG has an object for its href.
+    const href =
+      typeof link?.href === "string" ? link.href : link?.getAttribute("href");
+    let url: URL | undefined;
+    try {
+      if (href) url = new URL(href, loc.href);
+    } catch {
+      // not an address
+    }
+    const web = url?.protocol.startsWith("http");
+    const outside = web && url?.host !== loc.host;
+    const place = url && (outside ? url.host : "") + url.pathname;
+    const to: Props = control && place ? { to: place.slice(0, 200) } : {};
+    if (
+      url &&
+      web &&
+      (link?.hasAttribute("download") || DOWNLOAD.test(url.pathname))
+    ) {
+      track("download", {
+        file: url.pathname.split("/").pop() ?? url.pathname,
+        ...text,
+        ...to,
+      });
+    } else if (url && outside) {
+      track("outbound", {
+        host: url.host,
+        ...text,
+        ...to,
+      });
+    } else if (control) {
+      // mailto: and tel: keep only the kind, never the address.
+      track("click", {
+        ...text,
+        ...(url && !web ? { to: url.protocol } : to),
+      });
+    }
+  };
+  doc.addEventListener("click", onClick, { capture: true });
+  // A middle click opens a link in a new tab and is not a "click".
+  doc.addEventListener("auxclick", onClick, { capture: true });
 
-  win.insights = paths ? noop : track;
+  win.insights = PRIVATE ? noop : track;
   pageview(doc.referrer);
-  if (!paths) {
+  if (!PRIVATE) {
     for (const [name, props] of pending) track(name, props);
   }
 }
 
-function optedOut(win: Window, mode: "private" | "standard"): boolean {
+function label(control: Element): string {
+  if (control.closest("[contenteditable]")) return "";
+  let text = control.getAttribute("aria-label");
+  if (text === null && control.tagName === "INPUT")
+    text = (control as HTMLInputElement).value;
+  if (text === null) {
+    const copy = control.cloneNode(true) as Element;
+    copy.querySelectorAll(UNREAD).forEach((el) => {
+      el.remove();
+    });
+    text = copy.textContent;
+  }
+  return text.replace(/\s+/g, " ").trim().slice(0, 80);
+}
+
+function optedOut(win: Window): boolean {
   try {
     const flag = new URLSearchParams(win.location.search).get(
       "insights-ignore",
@@ -260,7 +334,7 @@ function optedOut(win: Window, mode: "private" | "standard"): boolean {
     if (flag === "0") win.localStorage.removeItem(IGNORE_KEY);
     return win.localStorage.getItem(IGNORE_KEY) === "1";
   } catch {
-    return mode === "private";
+    return PRIVATE;
   }
 }
 
