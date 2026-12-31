@@ -1,6 +1,6 @@
 import type { Db } from "./db/client.ts";
 import { sites } from "./db/schema.ts";
-import { stripWww } from "./ingest/enrich.ts";
+import { cleanPath, stripWww } from "./ingest/enrich.ts";
 
 export interface Site {
   id: string;
@@ -64,17 +64,20 @@ export function createSiteRegistry(db: Db, ttlMs = 60_000): SiteRegistry {
 
 /**
  * Checks a mask: a path whose segments are either plain text or a whole `*`,
- * with at least one of each. (`/*` alone would hide every page.)
+ * with at least one of each. (`/*` alone would hide every page.) Returns it
+ * spelled the way visits are, or it would match none and hide nothing.
  */
 export function parseMask(value: string): string {
-  const [first, ...segments] = value.split("/");
+  const mask = value.startsWith("/")
+    ? cleanPath(new URL("https://site.invalid" + value))
+    : "";
+  const segments = mask.split("/").slice(1);
   const valid =
-    first === "" &&
-    segments.every((s) => s === "*" || (s !== "" && !s.includes("*"))) &&
+    segments.every((s) => s === "*" || !s.includes("*")) &&
     segments.includes("*") &&
     segments.some((s) => s !== "*");
   if (!valid) throw new Error(`Not a mask: "${value}". Example: "/join/*"`);
-  return value;
+  return mask;
 }
 
 const HOST =

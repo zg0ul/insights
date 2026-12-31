@@ -246,6 +246,27 @@ describe("enrich", () => {
   });
 });
 
+describe("masks", () => {
+  it.each([
+    ["/caf%C3%A9/*", "/caf%C3%A9/SECRET"],
+    ["/café/*", "/caf%C3%A9/SECRET"],
+    ["/join/./*", "/join/SECRET"],
+    ["/a/../join/*", "/join/SECRET"],
+    ["//join//*/", "/join/SECRET"],
+    ["/join%2Fteam/*", "/join/team/SECRET"],
+  ])("%s hides %s", (mask, path) => {
+    const url = new URL("https://example.com" + path);
+    expect(cleanPath(url, [parseMask(mask)])).not.toContain("SECRET");
+  });
+
+  it.each(["/*", "/../*", "/join", "join/*", "/join/a*", "/join?a=/*", ""])(
+    "refuses %j, which can't hide a private part",
+    (mask) => {
+      expect(() => parseMask(mask)).toThrow("Not a mask");
+    },
+  );
+});
+
 describe("sources", () => {
   it("names campaign tags and referrers the same way", () => {
     for (const raw of [
