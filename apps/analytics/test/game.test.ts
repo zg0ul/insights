@@ -22,6 +22,9 @@ it("rejects short and reused dashboard credentials", () => {
 
 const url = process.env.TEST_DATABASE_URL;
 const base = "/api/v1/apps/suuuperxo";
+const staging = base + "-dev";
+const stagingId = "1670d44f-b281-4b98-948d-2ea3ba694348";
+const stagingPath = staging + "/players/" + stagingId;
 const range = "from=2026-01-01&to=2026-01-03";
 const id = "4f9a69a0-902e-4006-8cc5-f193874dfa70";
 const code = "a".repeat(32);
@@ -48,11 +51,11 @@ describe.skipIf(!url)("private game reports", () => {
     requestDeletion: async () => undefined,
     now: () => new Date("2026-01-03T00:00:00Z"),
   };
-  const app = createApp(deps);
+  const app = createApp({ ...deps, dashboardReadToken: "dashboard" });
   const call = (
     url = base + "?" + range,
     method = "GET",
-    token = "Bearer read",
+    token = "Bearer dashboard",
     body?: string,
   ) =>
     app.request(url, {
@@ -68,9 +71,55 @@ describe.skipIf(!url)("private game reports", () => {
   });
   beforeEach(async () => {
     await sql`truncate devices,deleted_devices cascade`;
-    await sql`update apps set copied_until=null where id='suuuperxo'`;
+    await sql`update apps set copied_until=null`;
   });
 
+  it.each(["staging", "development"])(
+    "restricts the %s report to the dashboard and rejects cross-environment IDs",
+    async (environment) => {
+      await seed();
+      const root = base + "/environments/" + environment;
+      const legacy = createApp(deps);
+      for (const url of [
+        root + "?" + range,
+        root + "/events?" + range + "&event=progress&property=level",
+        root + "/players/" + id,
+      ]) {
+        expect(
+          (
+            await legacy.request(url, {
+              headers: { authorization: "Bearer read" },
+            })
+          ).status,
+        ).toBe(401);
+        expect((await call(url, "GET", "Bearer read")).status).toBe(401);
+      }
+      expect(await (await call(root + "?" + range)).json()).toEqual({
+        connected: false,
+      });
+      expect((await call(root + "/players/" + id)).status).toBe(404);
+      expect(
+        (await call(root + "/players/" + id, "DELETE", "Bearer write")).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(
+            root + "/players/" + id + "/exclude",
+            "POST",
+            "Bearer write",
+            '{"excluded":true}',
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await call(
+            root + "/events?" + range + "&event=progress&property=level",
+          )
+        ).status,
+      ).toBe(200);
+    },
+  );
   it("requires a distinct write credential and an explicit bearer scheme", async () => {
     expect((await call(undefined, "GET", "read")).status).toBe(401);
     expect((await call(path, "DELETE")).status).toBe(401);
@@ -85,6 +134,9 @@ describe.skipIf(!url)("private game reports", () => {
         method,
         headers: { authorization: "Bearer " + token },
       });
+    expect((await read("dashboard", staging + "?" + range)).status).toBe(200);
+    expect((await read("read", staging + "?" + range)).status).toBe(401);
+    expect((await read("write", staging + "?" + range)).status).toBe(401);
     expect((await read("dashboard", base + "?" + range)).status).toBe(200);
     expect((await read("dashboard", "/api/v1/overview?" + range)).status).toBe(
       200,
@@ -96,9 +148,27 @@ describe.skipIf(!url)("private game reports", () => {
       401,
     );
     expect((await read("write", base + "?" + range)).status).toBe(401);
-    expect((await call(undefined, "GET", "Bearer dashboard")).status).toBe(401);
+    const legacy = createApp(deps);
+    const headers = { authorization: "Bearer read" };
+    expect((await legacy.request(base + "?" + range, { headers })).status).toBe(
+      200,
+    );
+    expect(
+      (await legacy.request(staging + "?" + range, { headers })).status,
+    ).toBe(401);
   });
 
+  it("rejects event breakdowns outside the catalog", async () => {
+    for (const pair of [
+      "event=unknown&property=level",
+      "event=app_open&property=level",
+      "event=match_end&property=match_id",
+    ]) {
+      expect((await call(base + "/events?" + range + "&" + pair)).status).toBe(
+        400,
+      );
+    }
+  });
   it("distinguishes missing sync from zero players and rejects bad filters", async () => {
     expect(await (await call()).json()).toEqual({ connected: false });
     expect((await call(base + "?" + range + "&q=" + code)).status).toBe(400);
@@ -171,6 +241,127 @@ describe.skipIf(!url)("private game reports", () => {
         device,
       );
   }
+
+  async function seedStaging() {
+    await sql`update apps set copied_until='2026-01-02T12:00:00Z' where id='suuuperxo-dev'`;
+    await sql`insert into devices(app,id,device,first_seen,last_seen,state,best,excluded)
+      values ('suuuperxo-dev',${stagingId},${code},'2026-01-02T00:00:00Z','2026-01-02T00:00:00Z','{"level":2}','{"level":2,"items":["blue"]}',false),
+      ('suuuperxo-dev',gen_random_uuid(),${other},'2026-01-02T00:00:00Z','2026-01-02T00:00:00Z',null,null,true)`;
+    await sql`insert into device_installs(app,device,install,first_seen)
+      values ('suuuperxo-dev',${code},repeat('c',32),'2026-01-02T00:00:00Z')`;
+    await sql`insert into device_accounts(app,device,account,first_seen)
+      values ('suuuperxo-dev',${code},'tester','2026-01-02T00:00:00Z')`;
+    // Reuse the production device, install, event and match IDs, but leave the game unfinished.
+    await sql`insert into app_events(app,device,event_id,install,happened_at,received_at,name,properties)
+      select app,device,'1',repeat('c',32),'2026-01-02T00:01Z','2026-01-02T00:00:00Z','match_first_move',
+        '{"match_id":"won","opponent":"bot","difficulty":"hard"}'
+      from devices where app='suuuperxo-dev'`;
+  }
+
+  it("isolates sync times, player lists, matches and event counts even when IDs coincide", async () => {
+    await seed();
+    const report = staging + "?" + range;
+    const events =
+      "/events?" + range + "&event=match_first_move&property=difficulty";
+    expect(await (await call(report)).json()).toEqual({ connected: false });
+    expect(await (await call(staging + events)).json()).toEqual({
+      connected: false,
+    });
+    await seedStaging();
+    const raw = await (await call(report)).text();
+    expect(raw).not.toContain(code);
+    const data = JSON.parse(raw) as { updatedAt: string };
+    expect(new Date(data.updatedAt)).toEqual(new Date("2026-01-02T12:00:00Z"));
+    expect(data).toMatchObject({
+      connected: true,
+      players: 1,
+      newPlayers: 1,
+      active: 1,
+      installs: 1,
+      totalDevices: 1,
+      monthlyEvents: 2,
+      devices: [{ id: stagingId, code: "aaaaaaaa", installs: 1, games: 1 }],
+      games: { played: 1, inProgress: 1, finished: 0 },
+      daily: [
+        { active: 0, played: 0 },
+        { active: 1, played: 1 },
+      ],
+      levels: [
+        { label: "1", count: 1 },
+        { label: "2", count: 1 },
+      ],
+      achievements: [],
+      items: [{ label: "blue", count: 1 }],
+    });
+    expect(await (await call(report + "&excluded=true")).json()).toMatchObject({
+      totalDevices: 1,
+      devices: [{ excluded: true }],
+    });
+    expect(await (await call(staging + events)).json()).toEqual({
+      connected: true,
+      counts: [{ label: "hard", count: 1 }],
+    });
+    expect(await (await call(base + events)).json()).toMatchObject({
+      counts: [{ label: "easy", count: 5 }],
+    });
+    expect(await (await call()).json()).toMatchObject({
+      players: 2,
+      installs: 2,
+      monthlyEvents: 10,
+      games: { played: 4, won: 1 },
+    });
+    expect(
+      await (await call("/api/v1/overview?" + range)).json(),
+    ).toMatchObject({
+      apps: [{ id: "suuuperxo", players: 2, installs: 2 }],
+    });
+  });
+
+  it("scopes player timelines by app and offers no staging write routes", async () => {
+    await seed();
+    await seedStaging();
+    expect((await call(staging + "/players/invalid")).status).toBe(400);
+    expect((await call(staging + "/players/" + id)).status).toBe(404);
+    expect((await call(base + "/players/" + stagingId)).status).toBe(404);
+    for (const target of [stagingPath, staging + "/players/" + id]) {
+      expect(
+        (
+          await call(
+            target + "/exclude",
+            "POST",
+            "Bearer write",
+            '{"excluded":true}',
+          )
+        ).status,
+      ).toBe(404);
+      expect((await call(target, "DELETE", "Bearer write")).status).toBe(404);
+    }
+    const detail = await (await call(stagingPath)).text();
+    expect(detail).not.toContain(code);
+    expect(JSON.parse(detail)).toMatchObject({
+      player: {
+        id: stagingId,
+        code: "aaaaaaaa",
+        excluded: false,
+        games: 1,
+        installs: 1,
+      },
+      state: { level: 2 },
+      best: { level: 2 },
+      installs: [{ code: "cccccccc" }],
+      accounts: [{ account: "tester" }],
+      games: { played: 1, finished: 0, inProgress: 1 },
+      totalEvents: 1,
+      timeline: [
+        { name: "match_first_move", properties: { difficulty: "hard" } },
+      ],
+    });
+    expect(await (await call(path)).json()).toMatchObject({
+      player: { excluded: false, games: 4, installs: 2 },
+      totalEvents: 9,
+    });
+    expect(await sql`select 1 from deleted_devices`).toHaveLength(0);
+  });
 
   it("pairs results across the boundary, handles exactly 24 hours, deduplicates online matches and keeps progress after reinstall", async () => {
     await seed();

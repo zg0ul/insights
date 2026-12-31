@@ -35,17 +35,20 @@ export async function requestDeletion(sql: Sql, code: string): Promise<void> {
     await tx`
       insert into deleted_devices (hash, code) values (${hash}, ${code})
       on conflict (hash) do update set code = excluded.code, requested_at = clock_timestamp()`;
-    await tx`delete from devices where app='suuuperxo' and device=${code}`;
+    // This database mirrors one PostHog project. Erasure is keyed by
+    // its distinct ID across every environment, just like the tombstone.
+    await tx`delete from devices where device=${code}`;
   });
 }
 
 export async function requestDeletionById(
   sql: Sql,
   id: string,
+  streamId: string,
 ): Promise<boolean> {
   const [row] = await sql<
     { device: string }[]
-  >`select device from devices where app='suuuperxo' and id=${id}`;
+  >`select device from devices where app=${streamId} and id=${id}`;
   if (!row) return false;
   await requestDeletion(sql, row.device);
   return true;

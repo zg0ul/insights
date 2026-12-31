@@ -162,9 +162,31 @@ Keep these credentials on the server. Website reports work without game settings
 1. Set `POSTHOG_PROJECT_ID` and `POSTHOG_DELETE_KEY` together. Use a personal API key with only `person:write` on the game's project. `POSTHOG_HOST` defaults to `https://eu.posthog.com`.
 2. To enable copying, set `POSTHOG_EXPORT_KEY` to a separate personal API key with only `batch_export:read` and `batch_export:write` on the same project. Copying requires deletion support.
 3. Set `STATS_TOKEN` for reads. To allow player changes, also set `STATS_WRITE_TOKEN` to a different random token. Each must be at least 32 characters. Run `openssl rand -hex 32` separately for each.
-4. Until Android launches, Insights excludes new Android devices as testers. Set `ANDROID_PUBLIC_FROM` to the launch time in UTC when known. This affects newly recorded devices. Existing exclusions can be changed through the API.
+4. Until Android launches, Insights excludes new production Android devices as testers. Staging devices stay visible. Set `ANDROID_PUBLIC_FROM` to the launch time in UTC when known. This affects newly recorded devices. Existing exclusions can be changed through the API.
 
-The first copy starts at 2026-12-26 00:00 UTC. Each export covers at most a week by receipt time, so a match uploaded after a week offline still arrives. The job reads all JSON Lines files and overlaps the previous interval by 15 minutes. It saves the next starting point only after a complete interval. An interrupted copy can leave some events visible. Retrying deduplicates by event ID per device, or by saved match ID for imports. `updatedAt` is the end of the last complete interval.
+Each product sets its own earliest export time with `copyFrom`. For suuuperXO this is 2026-12-26 00:00 UTC. Each export covers at most a week by receipt time, so a match uploaded after a week offline still arrives. The job reads all JSON Lines files and overlaps the previous interval by up to 15 minutes, bounded by the product’s start date. It saves the next starting point only after a complete interval. An interrupted copy can leave some events visible. Retrying deduplicates by event ID per device, or by saved match ID for imports. `updatedAt` is the end of the last complete interval.
+
+Each environment has its own checkpoint and player records. Existing player IDs and checkpoints survive the migration. The first sync catches up production first, then imports retained test events from the same start date. Once the request windows align, one export serves all environments. The overview always shows production. Monthly event counts are scoped to one environment.
+
+### Product modules
+
+The shared [importer](apps/analytics/src/app-data/) reads PostHog exports, checks each envelope and catalog, handles retries and persists approved fields. The [suuuperXO module](apps/analytics/src/products/suuuperxo/) owns its contracts, imported match IDs and dates, progress snapshots, Android tester policy and report queries. The importer calls `identity` during parsing and `exclude` before checking for duplicates. Both can run again when export intervals overlap, so keep them free of side effects. Only a new event triggers `afterInsert`. Use its transaction for progress updates so a failure rolls back both the event and its updates. A retry can then run `afterInsert` again.
+
+Register a new product in [products/index.ts](apps/analytics/src/products/index.ts), supply its catalogs and reports, and seed one `apps` row per environment by migration. The unique pair `(product, environment)` identifies an event stream. Its internal key keeps existing device, event and checkpoint references intact. The importer verifies this mapping before copying. The tests use an unrelated reading app to verify isolation without deploying a second product.
+
+This deployment serves **one PostHog project**. A full device code represents one identity for deletion across that project. Products needing independent deletion domains must use separate projects and queues. Website traffic continues through the independent cookieless tracker.
+
+### Build compatibility
+
+Deploy the importer before the dashboard and any new game build. Schema 2 always sends `app=suuuperxo` plus an explicit `environment` of `production`, `staging` or `development`. Missing or invalid environments are skipped. Schema 1 omits that field. The `suuuperxo` tag maps to production and `suuuperxo-dev` to Legacy tests, including TestFlight build 14. There is no reliable way to split that older test history. An older importer ignores schema 2 and may advance its checkpoint past those events, so restore the compatible reader and replay the affected export interval if a rollback occurs.
+
+### Adding a game event
+
+The [v2 catalog](apps/analytics/src/products/suuuperxo/contracts/analytics-v2.json) defines the 25 initial event names, required and optional properties, and supported values. A release adds events, enum values or optional fields here first. Keep the existing v1 reader for installed builds when introducing a breaking change under a new version. The importer skips unknown versions, unknown events and invalid required values. It discards extra properties and invalid optional fields while keeping the rest of the event. Breakdowns also require the separate reporting allowlist in `products/suuuperxo/reports.ts`.
+
+1. Update the catalog and run `pnpm check`. CI compares it with the base revision and exercises the importer for every event. Deploy support before shipping a sender that uses the addition. Skipped rows do not automatically replay after a successful sync.
+2. Copy this file unchanged into the game's `docs/`, pin the Insights file digest in the game's `tool/ci/analytics.test.mjs` and exercise the new output in its Flutter contract test. Check both checkouts together from Insights with `GAME_CATALOG=/absolute/path/to/game/docs/analytics-v2.json pnpm --filter @insights/analytics exec vitest run test/catalog.test.ts`.
+3. Run the game's `tool/check.sh`. Compare a staging player's timeline with the actions taken before releasing to production.
 
 ### Game numbers
 
@@ -186,7 +208,9 @@ Excluded devices remain searchable and are omitted from player and gameplay tota
 
 For a separate dashboard, set `DASHBOARD_READ_TOKEN` to an independent random token of at least 32 characters. Use this as `INSIGHTS_STATS_TOKEN` in the dashboard. The portfolio can keep using its existing `STATS_TOKEN` for sites, stats, history and the aggregate overview. With separate credentials, only the dashboard reader can fetch individual player reports. Neither reader can make changes.
 
-All paths below start with `/api/v1/apps/suuuperxo`. Reads require `Authorization: Bearer $DASHBOARD_READ_TOKEN` (or `STATS_TOKEN` when the separate reader is unset). Changes require `Authorization: Bearer $STATS_WRITE_TOKEN`. Use the player's dashboard UUID for `:id`. Lists and timelines return up to 50 rows per page.
+The three GET routes also work under `/api/v1/apps/suuuperxo/environments/staging`, `/api/v1/apps/suuuperxo/environments/development` and the legacy `/api/v1/apps/suuuperxo-dev` with `DASHBOARD_READ_TOKEN` only. There are no test-player write routes.
+
+Production paths below start with `/api/v1/apps/suuuperxo`. Reads require `Authorization: Bearer $DASHBOARD_READ_TOKEN` (or `STATS_TOKEN` when the separate reader is unset). Changes require `Authorization: Bearer $STATS_WRITE_TOKEN`. Use the player's dashboard UUID for `:id`. Lists and timelines return up to 50 rows per page.
 
 | Method and suffix                                        | Result                                                                                                                                                                              |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -200,7 +224,7 @@ Supply ISO timestamps for `from` (inclusive) and `to` (exclusive), at most 400 d
 
 ### Game privacy and retention
 
-Only production `suuuperxo` events with schema 1 are copied. Insights stores random device and install codes, online guest IDs when present, game events and progress, app and OS versions, platform, model, locale and country. It selects game properties explicitly and discards the raw export. Reports show the first eight characters of the device and install codes. The full device code authorizes deletion and must stay out of logs.
+Insights stores random device and install codes, online guest IDs when present, game events and progress, app and OS versions, platform, model, locale and country. It selects game properties explicitly and discards the raw export. Reports show the first eight characters of the device and install codes. The full device code authorizes deletion and must stay out of logs.
 
 Game data has no automatic expiry. `RETENTION_MONTHS` applies only to websites. Review storage when `app_events` reaches ten million rows.
 
@@ -215,7 +239,7 @@ Apps report to PostHog, and deleting there needs a private key that can't be ins
 | `429`  | Too many requests from this address                                 |
 | `503`  | Not saved, or deletion is not set up here. The app asks again later |
 
-The request removes the local device, installs, guest IDs and events in one transaction. The hourly job then deletes the person and their events at PostHog, and tries again until PostHog accepts. It waits 15 minutes first, because PostHog only deletes events it has already processed. After that the code is forgotten and only its hash is kept.
+The request removes the local device, installs, guest IDs and events in one transaction across all environments for that full device code. All environments share the same PostHog identity for that code. The hourly job then deletes the person and their events at PostHog, and tries again until PostHog accepts. It waits 15 minutes first, because PostHog only deletes events it has already processed. After that the code is forgotten and only its hash is kept.
 
 A later event matching that hash is discarded and queues another deletion at PostHog. This also covers a phone still sending after an email request. PostHog processes accepted deletions asynchronously. Backups lose the data when they expire.
 

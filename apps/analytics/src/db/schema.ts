@@ -5,6 +5,7 @@ import {
   boolean,
   foreignKey,
   index,
+  uniqueIndex,
   uuid,
   date,
   integer,
@@ -90,11 +91,17 @@ export const deletedDevices = pgTable("deleted_devices", {
     .defaultNow(),
 });
 
-export const apps = pgTable("apps", {
-  id: text().primaryKey(),
-  name: text().notNull(),
-  copiedUntil: timestamp("copied_until", { withTimezone: true }),
-});
+export const apps = pgTable(
+  "apps",
+  {
+    product: text().notNull(),
+    environment: text().notNull(),
+    id: text().primaryKey(),
+    name: text().notNull(),
+    copiedUntil: timestamp("copied_until", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("apps_product_environment").on(t.product, t.environment)],
+);
 
 export const devices = pgTable(
   "devices",
@@ -121,6 +128,7 @@ export const devices = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.app, t.device] }),
+    index("devices_by_device").on(t.device),
     index("devices_last_seen").on(t.app, t.lastSeen.desc()),
   ],
 );
@@ -165,6 +173,7 @@ export const appEvents = pgTable(
     app: text().notNull(),
     device: text().notNull(),
     eventId: text("event_id").notNull(),
+    schemaVersion: integer("schema_version").notNull().default(1),
     install: text().notNull(),
     happenedAt: timestamp("happened_at", { withTimezone: true }).notNull(),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),

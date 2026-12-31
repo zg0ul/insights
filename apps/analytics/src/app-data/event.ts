@@ -1,140 +1,103 @@
+import type { Tx } from "../db/client.ts";
 import { isDeviceCode } from "../deletions.ts";
+import { date, record, text, type compileCatalog } from "./catalog.ts";
 
-const counters = ["level", "xp", "coins", "wins", "puzzles"] as const;
-const lists = ["achievements", "items"] as const;
-type Progress = Record<(typeof counters)[number], number> &
-  Record<(typeof lists)[number], string[]>;
+export interface Stream {
+  id: string;
+  environment: "production" | "staging" | "development" | "legacy";
+  legacyTag?: string;
+}
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export interface Product {
+  id: string;
+  copyFrom: Date;
+  streams: readonly Stream[];
+  legacySchema?: number;
+  catalogs: readonly ReturnType<typeof compileCatalog>[];
+  // Overlapping exports can repeat identity and exclude. Keep both pure.
+  identity?: (
+    name: string,
+    properties: AppEvent["properties"],
+  ) => { id: string; happened: string } | undefined;
+  exclude?: (environment: Stream["environment"], event: AppEvent) => boolean;
+  // Runs after deduplication. Write through tx so failures can be retried.
+  afterInsert?: (tx: Tx, stream: string, event: AppEvent) => Promise<void>;
 }
-function text(value: unknown) {
-  return typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 256 &&
-    !value.includes("\0") &&
-    !/[\uD800-\uDFFF]/u.test(value)
-    ? value
-    : null;
+
+export interface AppEvent {
+  device: string;
+  name: string;
+  schema: number;
+  install: string;
+  account: string | null;
+  id: string;
+  happened: string;
+  recorded: string;
+  received: string;
+  version: string | null;
+  platform: string | null;
+  os: string | null;
+  model: string | null;
+  language: string | null;
+  country: string | null;
+  properties: Record<string, string | number | string[]>;
 }
-// Both sources use ISO dates. Keep the game's plausible century and reject
-// calendar rollover. PostgreSQL accepts microseconds, JS Date keeps only three digits.
-function date(value: unknown) {
-  if (typeof value !== "string") return null;
-  const iso =
-    /^(20\d{2}-\d{2}-\d{2})[T ]([012]\d:[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})?$/.exec(
-      value,
-    );
-  if (!iso) return null;
-  const [, day, time, fraction = "", zone = "Z"] = iso;
-  if (!day || !time) return null;
-  const local = day + "T" + time;
-  const utc = Date.parse(local + "Z");
-  if (!Number.isFinite(utc) || !new Date(utc).toISOString().startsWith(local))
-    return null;
-  const instant = Date.parse(local + zone);
-  if (!Number.isFinite(instant)) return null;
-  const normalized = new Date(instant).toISOString();
-  if (!normalized.startsWith("20")) return null;
-  const digits = fraction.slice(0, 6).padEnd(3, "0");
-  return normalized.slice(0, 20) + digits + "Z";
-}
-function count(value: unknown): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= 0 &&
-    value <= 2147483647
+
+function resolveStream(product: Product, props: Record<string, unknown>) {
+  if (
+    product.legacySchema !== undefined &&
+    props.schema === product.legacySchema
+  ) {
+    if (props.environment !== undefined) return;
+    return product.streams.find((stream) => stream.legacyTag === props.app);
+  }
+  if (props.app !== product.id || props.environment === "legacy") return;
+  return product.streams.find(
+    (stream) => stream.environment === props.environment,
   );
 }
-function progress(props: Record<string, unknown>) {
-  const result = {} as Progress;
-  for (const key of counters) {
-    const value = props[key];
-    if (!count(value)) return null;
-    result[key] = value;
-  }
-  for (const key of lists) {
-    const value = props[key];
-    if (!Array.isArray(value) || value.length > 1000 || !value.every(text))
-      return null;
-    result[key] = value as string[];
-  }
-  return result;
-}
-export function bestProgress(previous: Progress | null, current: Progress) {
-  const best = { ...current };
-  if (previous) {
-    for (const key of counters)
-      best[key] = Math.max(current[key], previous[key]);
-    for (const key of lists)
-      best[key] = [...new Set([...current[key], ...previous[key]])].sort();
-  }
-  return best;
-}
 
-// Only retain the game's documented fields. In particular, never store a raw
-// export row, person properties or identifiers added by the analytics service.
-const fields =
-  "variant time_control opponent match_type difficulty match_id rematch outcome moves reason duration_s resets boards_won boards_lost accept win_in today hinted achievement level category item source product restored played_at".split(
-    " ",
-  );
-const flags = new Set(["rematch", "today", "hinted", "accept", "restored"]);
-
-// A phone may keep sending after an email deletion. Recognize its code even
-// when a new game version sends properties we cannot interpret yet.
-export function productionRow(row: unknown) {
+// A late or unknown version still has to requeue erasure. Resolve the owner
+// independently of schema validation, before interpreting any event fields.
+export function parseExportRow(
+  row: unknown,
+  products: readonly Product[],
+  ids: readonly string[],
+) {
   if (!record(row) || !record(row.properties))
     throw new Error("Invalid event export");
   const p = row.properties;
-  if (p.app !== "suuuperxo" || !isDeviceCode(p.device)) return null;
+  const product = products.find(
+    (item) =>
+      item.id === p.app ||
+      item.streams.some(
+        (s) => s.legacyTag !== undefined && s.legacyTag === p.app,
+      ),
+  );
+  if (!product || !isDeviceCode(p.device)) return null;
+  const device = p.device;
+  const stream = resolveStream(product, p);
+  if (stream && !ids.includes(stream.id)) return null;
+  const received = date(row.created_at);
+  if (!received) throw new Error("Invalid event metadata");
+  const owner = { product, device, received };
+  if (!stream) return { ...owner, stream: null, event: null };
   const name = text(row.event),
     uuid = text(row.uuid),
-    recorded = date(row.timestamp),
-    received = date(row.created_at);
-  if (!name || !uuid || !recorded || !received)
-    throw new Error("Invalid event metadata");
-  const metadata = { device: p.device, name, uuid, recorded, received };
-  return { device: p.device, received, event: gameEvent(metadata, p) };
-}
-
-export function translate(row: unknown) {
-  return productionRow(row)?.event ?? null;
-}
-
-interface Metadata {
-  device: string;
-  name: string;
-  uuid: string;
-  recorded: string;
-  received: string;
-}
-
-function gameEvent(
-  { device, name, uuid, recorded, received }: Metadata,
-  p: Record<string, unknown>,
-) {
-  if (p.schema !== 1 || !isDeviceCode(p.install)) return null;
-  if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) return null;
-  const imported = name === "match_imported";
-  const happened = imported ? date(p.played_at) : recorded;
-  if (!happened || (imported && !text(p.match_id))) return null;
-  const state = name === "progress" ? progress(p) : null;
-  if (name === "progress" && !state) return null;
-  const properties: Record<string, string | number> = {};
-  for (const key of fields) {
-    const value = p[key];
-    if (typeof value === "boolean" && flags.has(key))
-      properties[key] = Number(value);
-    else if (count(value)) properties[key] = value;
-    else if (text(value)) properties[key] = String(value);
-  }
+    recorded = date(row.timestamp);
+  if (!name || !uuid || !recorded) throw new Error("Invalid event metadata");
+  const catalog = product.catalogs.find((c) => c.version === p.schema);
+  const properties = catalog?.properties(name, p);
+  if (!catalog || !properties || !isDeviceCode(p.install))
+    return { ...owner, stream, event: null };
+  const identity = product.identity?.(name, properties);
   const details = {
     name,
+    schema: catalog.version,
     install: p.install,
     account: text(p.account),
-    id: imported ? "import:" + String(p.match_id) : uuid,
-    happened,
+    id: identity?.id ?? uuid,
+    happened: identity?.happened ?? recorded,
     recorded,
     received,
     version: text(p.$app_version),
@@ -143,13 +106,12 @@ function gameEvent(
     model: text(p.$device_model),
     language: text(p.$locale),
     country: text(p.$geoip_country_code),
-    state,
-    properties: state ?? properties,
+    properties,
   };
-  // The full device code authorizes deletion. Never copy it to a field
-  // readable by the dashboard, even if the client sent it under another name.
-  if (JSON.stringify(details).toLowerCase().includes(device)) return null;
-  return { device, ...details };
+  // The device code authorizes erasure. Never expose it under another key.
+  const event = JSON.stringify(details).toLowerCase().includes(device)
+    ? null
+    : { device, ...details };
+  return { ...owner, stream, event };
 }
-export type ProductionRow = NonNullable<ReturnType<typeof productionRow>>;
-export type GameEvent = NonNullable<ProductionRow["event"]>;
+export type ExportRow = NonNullable<ReturnType<typeof parseExportRow>>;

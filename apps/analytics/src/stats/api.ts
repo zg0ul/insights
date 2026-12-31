@@ -1,13 +1,6 @@
-import { Hono, type Context } from "hono";
-import { bodyLimit } from "hono/body-limit";
-import { requestDeletionById } from "../deletions.ts";
-import {
-  gameSummary,
-  gameReport,
-  eventCounts,
-  properties,
-  playerDetail,
-} from "./game.ts";
+import { Hono } from "hono";
+import { productReports } from "../products/index.ts";
+import { parseRange, ZONES } from "./range.ts";
 import type { Sql } from "../db/client.ts";
 import type { SiteRegistry } from "../sites.ts";
 import { firstSeen, history, report, summary, type Range } from "./queries.ts";
@@ -15,21 +8,6 @@ import { firstSeen, history, report, summary, type Range } from "./queries.ts";
 export interface StatsApi {
   sql: Sql;
   sites: SiteRegistry;
-}
-
-const MAX_RANGE_MS = 400 * 86_400_000;
-const ZONES = new Set(Intl.supportedValuesOf("timeZone").concat("UTC"));
-
-/** The from and to of a request, or why they can't be used. */
-function parseRange(c: Context): { from: Date; to: Date } | { error: string } {
-  const from = new Date(c.req.query("from") ?? "");
-  const to = new Date(c.req.query("to") ?? "");
-  // Also false when either is not a date.
-  if (!(from < to))
-    return { error: "from and to must be ISO times with from < to" };
-  if (to.getTime() - from.getTime() > MAX_RANGE_MS)
-    return { error: "range too long" };
-  return { from, to };
 }
 
 /** The equally long period before the range, and whether the site has data for all of it. */
@@ -95,13 +73,9 @@ export function statsRoutes(
         return { id, name, summary: current, ...compared };
       }),
     );
-    const apps = [
-      {
-        id: "suuuperxo",
-        name: "suuuperXO",
-        ...(await gameSummary(sql, range)),
-      },
-    ];
+    const apps = await Promise.all(
+      productReports.map((product) => product.overview(sql, range)),
+    );
     return c.json({ ...range, sites: rows, apps }, 200, {
       "cache-control": "no-store",
     });
@@ -114,91 +88,8 @@ export function statsRoutes(
     return c.json({ site, ...(await history(sql, site)) });
   });
 
-  app.route("/apps/suuuperxo", gameRoutes(sql, now, deletionEnabled));
-  return app;
-}
-
-function gameRoutes(sql: Sql, now: () => Date, deletionEnabled: boolean) {
-  const app = new Hono();
-  // Database errors may include parameters. Keep them out of logs and responses.
-  app.onError((_error, c) => c.json({ error: "game data unavailable" }, 503));
-  app.get("/", async (c) => {
-    const period = parseRange(c);
-    if ("error" in period) return c.json(period, 400);
-    const {
-      tz = "UTC",
-      q = "",
-      excluded = "false",
-      offset = "0",
-    } = c.req.query();
-    if (
-      !ZONES.has(tz) ||
-      !/^[a-f0-9]{0,8}$/i.test(q) ||
-      !["true", "false"].includes(excluded) ||
-      !/^\d{1,9}$/.test(offset)
-    )
-      return c.json({ error: "invalid filters" }, 400);
-    // Ensure the player list, totals and trends all see the same copy.
-    const data = await sql.begin(
-      "isolation level repeatable read read only",
-      (tx) =>
-        gameReport(
-          tx,
-          period,
-          tz,
-          {
-            q: q.toLowerCase(),
-            excluded: excluded === "true",
-            offset: Number(offset),
-          },
-          now(),
-        ),
-    );
-    return c.json(data);
-  });
-  app.get("/events", async (c) => {
-    const period = parseRange(c);
-    if ("error" in period) return c.json(period, 400);
-    const { event = "", property = "" } = c.req.query();
-    if (!/^[a-z_]{1,40}$/.test(event) || !properties.has(property))
-      return c.json({ error: "invalid event or property" }, 400);
-    const [app] = await sql`select copied_until from apps where id='suuuperxo'`;
-    if (!app?.copied_until) return c.json({ connected: false });
-    return c.json({
-      connected: true,
-      counts: await eventCounts(sql, period, event, property),
-    });
-  });
-  const player = "/players/:id";
-  app.use("/players/:id/*", async (c, next) => {
-    const id = c.req.param("id");
-    if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id))
-      return c.json({ error: "invalid player" }, 400);
-    await next();
-  });
-  app.get(player, async (c) => {
-    const offset = c.req.query("offset") ?? "0";
-    if (!/^\d{1,9}$/.test(offset))
-      return c.json({ error: "invalid offset" }, 400);
-    const data = await sql.begin(
-      "isolation level repeatable read read only",
-      (tx) => playerDetail(tx, c.req.param("id"), Number(offset), now()),
-    );
-    return data ? c.json(data) : c.notFound();
-  });
-  app.post("/players/:id/exclude", bodyLimit({ maxSize: 1024 }), async (c) => {
-    const input = await c.req.json<{ excluded?: unknown }>().catch(() => null);
-    if (typeof input?.excluded !== "boolean")
-      return c.json({ error: "expected excluded boolean" }, 400);
-    const result =
-      await sql`update devices set excluded=${input.excluded} where app='suuuperxo' and id=${c.req.param("id")}`;
-    return result.count ? c.body(null, 204) : c.notFound();
-  });
-  app.delete(player, async (c) => {
-    if (!deletionEnabled) return c.body(null, 503);
-    return (await requestDeletionById(sql, c.req.param("id")))
-      ? c.body(null, 204)
-      : c.notFound();
-  });
+  for (const product of productReports) {
+    app.route("/apps", product.reports(sql, now, deletionEnabled));
+  }
   return app;
 }

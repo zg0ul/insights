@@ -1,12 +1,16 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Sql } from "../db/client.ts";
 import type { PostHogConfig } from "../deletions.ts";
-import { productionRow } from "./event.ts";
+import { parseExportRow, type Product, type Stream } from "./event.ts";
 import { storeEvent } from "./store.ts";
 
-export type CopyConfig = PostHogConfig & { androidPublicFrom?: Date };
+export type CopyConfig = PostHogConfig & { products: readonly Product[] };
 
-const START = Date.parse("2026-12-26T00:00:00Z");
+interface StreamKey {
+  product: string;
+  environment: Stream["environment"];
+}
+
 const WEEK = 7 * 86400000;
 const OVERLAP = 15 * 60000;
 
@@ -16,26 +20,60 @@ export async function copyEvents(
   now: Date,
   request: typeof fetch = fetch,
 ) {
-  const [app] = await sql<
-    { copied_until: string | null }[]
-  >`select copied_until from apps where id='suuuperxo'`;
-  if (!app) throw new Error("Missing app");
-  let cursor = app.copied_until ? Date.parse(app.copied_until) : START;
-  while (cursor < +now) {
-    const start = Math.max(START, cursor - OVERLAP);
-    const end = Math.min(start + WEEK, +now);
-    for await (const row of exportRows(
-      config,
-      new Date(start),
-      new Date(end),
-      request,
-    )) {
-      const event = productionRow(row);
-      if (event) await storeEvent(sql, event, config.androidPublicFrom);
+  const streams = new Map<string, StreamKey & { copyFrom: number }>();
+  for (const product of config.products) {
+    const copyFrom = product.copyFrom.getTime();
+    if (!Number.isFinite(copyFrom))
+      throw new Error("Invalid product start date");
+    for (const { id, environment } of product.streams) {
+      if (streams.has(id)) throw new Error("Duplicate storage key");
+      streams.set(id, { product: product.id, environment, copyFrom });
     }
-    // An overlapping run on another instance must never rewind the cursor.
-    await sql`update apps set copied_until=greatest(copied_until,${new Date(end).toISOString()}) where id='suuuperxo'`;
-    cursor = end;
+  }
+  const apps = await sql<
+    (StreamKey & { id: string; copied_until: string | null })[]
+  >`
+    select id,product,environment,copied_until from apps where id=any(${[...streams.keys()]}) order by (environment='production') desc`;
+  if (apps.length !== streams.size) throw new Error("Missing app");
+  // Run production first during the one-time test-build backfill. Once
+  // checkpoints agree, one export covers all environments every hour.
+  const groups = new Map<number, string[]>();
+  for (const app of apps) {
+    const expected = streams.get(app.id);
+    if (
+      expected?.product !== app.product ||
+      expected.environment !== app.environment
+    )
+      throw new Error("Mismatched product registration");
+    const cursor = app.copied_until
+      ? Date.parse(app.copied_until)
+      : expected.copyFrom;
+    if (cursor >= +now) continue;
+    // Group by the actual request window. Products with different launch
+    // dates can still share an export once the overlap clears both dates.
+    const start = Math.max(expected.copyFrom, cursor - OVERLAP);
+    const ids = groups.get(start) ?? [];
+    ids.push(app.id);
+    groups.set(start, ids);
+  }
+  for (const [since, ids] of groups) {
+    let start = since;
+    while (start < +now) {
+      const end = Math.min(start + WEEK, +now);
+      for await (const row of exportRows(
+        config,
+        new Date(start),
+        new Date(end),
+        request,
+      )) {
+        const event = parseExportRow(row, config.products, ids);
+        if (event) await storeEvent(sql, event);
+      }
+      // An overlapping run on another instance must never rewind the cursor.
+      await sql`update apps set copied_until=greatest(copied_until,${new Date(end).toISOString()}) where id=any(${ids})`;
+      if (end === +now) break;
+      start = end - OVERLAP;
+    }
   }
 }
 
